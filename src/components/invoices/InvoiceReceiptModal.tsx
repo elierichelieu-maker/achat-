@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { Sale, AppSettings } from '../../types';
+import { Sale, AppSettings, getSalePaymentSummary } from '../../types';
 import { formatHTG } from '../../utils/formatters';
+import { buildShareableSaleReceiptUrl } from '../../utils/shareableReceipt';
 import { WaterBottleLogo } from '../common/WaterBottleLogo';
 import {
   X,
@@ -39,6 +40,7 @@ import { syncSaveSettings } from '../../services/cloudSyncService';
 interface InvoiceReceiptModalProps {
   sale: Sale | null;
   settings?: AppSettings;
+  customerPhone?: string;
   onClose: () => void;
   onUpdateSettings?: (settings: AppSettings) => void;
 }
@@ -46,6 +48,7 @@ interface InvoiceReceiptModalProps {
 export const InvoiceReceiptModal: React.FC<InvoiceReceiptModalProps> = ({
   sale,
   settings,
+  customerPhone,
   onClose,
   onUpdateSettings,
 }) => {
@@ -155,7 +158,7 @@ export const InvoiceReceiptModal: React.FC<InvoiceReceiptModalProps> = ({
     if (!file) return;
 
     if (file.size > 2 * 1024 * 1024) {
-      alert("L'image est trop volumineuse (maximum 2 Mo).");
+      showNotice("L'image est trop volumineuse (maximum 2 Mo).", 'error');
       return;
     }
 
@@ -210,10 +213,18 @@ export const InvoiceReceiptModal: React.FC<InvoiceReceiptModalProps> = ({
     }
   };
 
-  // 3. Share WhatsApp
-  const handleWhatsApp = () => {
-    shareInvoiceViaWhatsApp(sale, settings);
-    showNotice('Ouverture de WhatsApp avec le récapitulatif...', 'info');
+  // 3. Shareable URL & WhatsApp link
+  const paymentSummary = getSalePaymentSummary(sale);
+  const shareUrl = buildShareableSaleReceiptUrl(sale, settings);
+  const whatsappUrl = shareInvoiceViaWhatsApp(sale, settings, customerPhone, shareUrl);
+
+  const handleCopyShareLink = async () => {
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      showNotice('Lien du reçu client copié dans le presse-papier.', 'success');
+    } catch {
+      showNotice('Copie automatique indisponible sur ce navigateur.', 'info');
+    }
   };
 
   // 4. Download Standalone HTML
@@ -383,12 +394,22 @@ export const InvoiceReceiptModal: React.FC<InvoiceReceiptModalProps> = ({
             <span className="text-slate-300">|</span>
             <button
               type="button"
-              onClick={handleWhatsApp}
+              onClick={handleCopyShareLink}
+              className="inline-flex items-center gap-1 text-blue-700 hover:text-blue-900 font-semibold underline underline-offset-2 cursor-pointer"
+            >
+              <LinkIcon className="w-3.5 h-3.5" />
+              <span>Copier le lien client</span>
+            </button>
+            <span className="text-slate-300">|</span>
+            <a
+              href={whatsappUrl}
+              target="_blank"
+              rel="noopener noreferrer"
               className="inline-flex items-center gap-1 text-emerald-700 hover:text-emerald-900 font-semibold underline underline-offset-2"
             >
               <Share2 className="w-3.5 h-3.5" />
               <span>Partager sur WhatsApp</span>
-            </button>
+            </a>
             <span className="text-slate-300">|</span>
             <button
               type="button"
@@ -554,8 +575,35 @@ export const InvoiceReceiptModal: React.FC<InvoiceReceiptModalProps> = ({
                     <span>TOTAL TTC :</span>
                     <span className="text-amber-700">{formatHTG(sale.totalTTC)}</span>
                   </div>
+                  {((sale.payments?.length || 0) > 0 || paymentSummary.isPartiallyPaid) && (
+                    <>
+                      <div className="flex justify-between text-emerald-700 font-semibold pt-1">
+                        <span>Total versé :</span>
+                        <span>{formatHTG(paymentSummary.paidAmount)}</span>
+                      </div>
+                      <div className="flex justify-between text-rose-700 font-bold">
+                        <span>Solde restant dû :</span>
+                        <span>{formatHTG(paymentSummary.remainingBalance)}</span>
+                      </div>
+                    </>
+                  )}
                 </div>
               </div>
+
+              {sale.payments && sale.payments.length > 0 && (
+                <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 text-xs space-y-1.5">
+                  <div className="font-bold text-slate-800">Historique des acomptes &amp; paiements</div>
+                  {sale.payments.map((p) => (
+                    <div key={p.id} className="flex items-center justify-between text-slate-700 border-t border-slate-200/70 pt-1">
+                      <span>
+                        {new Date(p.date).toLocaleDateString('fr-FR')} · <strong className="capitalize">{p.method}</strong>
+                        {p.note ? ` — ${p.note}` : ''}
+                      </span>
+                      <span className="font-bold text-emerald-700">{formatHTG(p.amount)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
 
               {/* Signatures & Footer Notice */}
               <div className="pt-8 border-t border-slate-200 grid grid-cols-2 gap-4 text-center text-xs text-slate-500">
@@ -702,6 +750,18 @@ export const InvoiceReceiptModal: React.FC<InvoiceReceiptModalProps> = ({
                   <span className="uppercase">TOTAL NET TTC :</span>
                   <span className="text-base text-amber-700 tabular-nums font-black">{formatHTG(sale.totalTTC)}</span>
                 </div>
+                {((sale.payments?.length || 0) > 0 || paymentSummary.isPartiallyPaid) && (
+                  <>
+                    <div className="flex justify-between text-emerald-700 font-semibold pt-1">
+                      <span>Montant payé :</span>
+                      <span className="tabular-nums">{formatHTG(paymentSummary.paidAmount)}</span>
+                    </div>
+                    <div className="flex justify-between text-rose-700 font-bold">
+                      <span>Solde restant dû :</span>
+                      <span className="tabular-nums">{formatHTG(paymentSummary.remainingBalance)}</span>
+                    </div>
+                  </>
+                )}
               </div>
 
               {/* Unique Verification QR Code */}

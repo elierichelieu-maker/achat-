@@ -87,6 +87,15 @@ export interface SaleItem {
   marginPercent: number;
 }
 
+export interface PaymentRecord {
+  id: string;
+  date: string; // ISO string
+  amount: number; // HTG
+  method: 'carte' | 'virement' | 'especes' | 'traite';
+  note?: string;
+  operator: string;
+}
+
 export interface Sale {
   id: string;
   invoiceNumber: string;
@@ -106,7 +115,40 @@ export interface Sale {
   status: 'completed' | 'pending' | 'cancelled';
   paymentMethod: 'carte' | 'virement' | 'especes' | 'traite';
   paidAmount?: number;
+  payments?: PaymentRecord[];
   notes?: string;
+}
+
+export function getSalePaymentSummary(sale: Sale): {
+  paidAmount: number;
+  remainingBalance: number;
+  isPartiallyPaid: boolean;
+  isFullyPaid: boolean;
+} {
+  const total = Math.max(0, sale.totalTTC || 0);
+  if (sale.status === 'cancelled') {
+    return { paidAmount: 0, remainingBalance: 0, isPartiallyPaid: false, isFullyPaid: false };
+  }
+  const paymentsSum = Array.isArray(sale.payments)
+    ? sale.payments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0)
+    : null;
+  let paid = 0;
+  if (paymentsSum !== null && paymentsSum > 0) {
+    paid = Math.min(total, paymentsSum);
+  } else if (typeof sale.paidAmount === 'number' && !Number.isNaN(sale.paidAmount)) {
+    paid = Math.min(total, Math.max(0, sale.paidAmount));
+  } else if (sale.status === 'completed') {
+    paid = total;
+  }
+  const remaining = Math.max(0, Math.round((total - paid) * 100) / 100);
+  const isFullyPaid = sale.status === 'completed' || remaining <= 0.01;
+  const isPartiallyPaid = !isFullyPaid && paid > 0.01;
+  return {
+    paidAmount: Math.round(paid * 100) / 100,
+    remainingBalance: remaining,
+    isPartiallyPaid,
+    isFullyPaid,
+  };
 }
 
 export interface StockMovement {
@@ -133,11 +175,89 @@ export interface Customer {
   city: string;
   postalCode: string;
   activeKegsConsigned: number; // Fûts inox consignés en circulation chez le client
+  activeCratesConsigned?: number; // Casiers/caisses consignés en circulation chez le client
   totalSpent: number; // Total facturé cumulé (HTG)
   creditLimit: number; // Encours client autorisé (HTG)
   paymentTerms: 'Immédiat' | '30 jours fin de mois' | '45 jours' | 'Comptant à la livraison';
   notes?: string;
   createdAt: string;
+}
+
+export interface ConsignmentReturn {
+  id: string;
+  date: string; // ISO string
+  customerId: string;
+  customerName: string;
+  customerCompany: string;
+  kegsReturned: number;
+  cratesReturned: number;
+  depositUnitKeg: number;
+  depositUnitCrate: number;
+  refundAmount: number;
+  condition: 'bon' | 'endommage';
+  notes?: string;
+  operator: string;
+}
+
+export interface CashCloseout {
+  id: string;
+  date: string; // YYYY-MM-DD
+  closedAt: string; // ISO string
+  operator: string;
+  salesCount: number;
+  salesTotalHTG: number;
+  salesCashHTG: number;
+  salesCardHTG: number;
+  salesTransferHTG: number;
+  salesTraiteHTG: number;
+  partialPaymentsHTG: number;
+  exchangeCount: number;
+  exchangeInHTG: number;
+  exchangeOutHTG: number;
+  exchangeInUSD: number;
+  exchangeOutUSD: number;
+  exchangeInDOP: number;
+  exchangeOutDOP: number;
+  expectedCashHTG: number;
+  countedCashHTG: number;
+  countedCashUSD: number;
+  countedCashDOP: number;
+  varianceHTG: number;
+  notes?: string;
+  status: 'closed';
+}
+
+export interface PurchaseOrderItem {
+  productId: string;
+  productName: string;
+  sku: string;
+  quantity: number;
+  unitCost: number;
+  totalCost: number;
+}
+
+export interface PurchaseOrder {
+  id: string;
+  orderNumber: string;
+  supplierName: string;
+  date: string; // ISO string
+  expectedDate?: string;
+  receivedAt?: string;
+  status: 'draft' | 'ordered' | 'received' | 'cancelled';
+  items: PurchaseOrderItem[];
+  totalCost: number;
+  notes?: string;
+  createdBy: string;
+}
+
+export interface UserRoleRecord {
+  uid: string;
+  email: string;
+  displayName: string;
+  role: 'admin' | 'seller';
+  sellerId?: string;
+  photoURL?: string;
+  updatedAt: string;
 }
 
 export interface AppSettings {
@@ -155,6 +275,8 @@ export interface AppSettings {
   defaultInvoiceFormat?: 'ticket' | 'a4'; // 'ticket' = Facture Thermique 80mm (défaut), 'a4' = Facture A4
   companyLogo?: string; // Image base64 ou URL du logo d'entreprise
   showLogoOnTicket?: boolean; // Afficher le logo sur les tickets thermiques 80mm (défaut true)
+  autoExportMonthlyReports?: boolean; // Export mensuel auto CSV vers Google Drive
+  lastMonthlyDriveExport?: string; // YYYY-MM du dernier export mensuel envoyé vers Drive
   updatedAt?: string;
 }
 
@@ -197,6 +319,7 @@ export type ActiveTab =
   | 'exchange'
   | 'reports'
   | 'users'
+  | 'drive'
   | 'settings'
   | 'stocks'
   | 'sellers'

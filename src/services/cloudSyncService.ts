@@ -20,6 +20,9 @@ import {
   AppSettings,
   ExchangeRateConfig,
   ExchangeTransaction,
+  ConsignmentReturn,
+  CashCloseout,
+  PurchaseOrder,
 } from '../types';
 import {
   INITIAL_PRODUCTS,
@@ -42,6 +45,9 @@ export const COLLECTIONS = {
   SETTINGS: 'settings',
   EXCHANGE_RATES: 'exchange_rates',
   EXCHANGE_TRANSACTIONS: 'exchange_transactions',
+  CONSIGNMENT_RETURNS: 'consignment_returns',
+  CASH_CLOSEOUTS: 'cash_closeouts',
+  PURCHASE_ORDERS: 'purchase_orders',
 };
 
 let hasInitialSeedSettled = false;
@@ -396,6 +402,66 @@ export interface FullAppDataPayload {
   settings: AppSettings;
   exchangeRates: ExchangeRateConfig;
   exchangeTransactions: ExchangeTransaction[];
+  consignmentReturns?: ConsignmentReturn[];
+  cashCloseouts?: CashCloseout[];
+  purchaseOrders?: PurchaseOrder[];
+}
+
+export function subscribeToConsignmentReturns(
+  callback: (items: ConsignmentReturn[], fromServer: boolean) => void,
+  onError?: (err: Error) => void
+) {
+  const path = COLLECTIONS.CONSIGNMENT_RETURNS;
+  return onSnapshot(
+    collection(db, path),
+    (snapshot) => {
+      const items: ConsignmentReturn[] = [];
+      snapshot.forEach((docSnap) => {
+        items.push(docSnap.data() as ConsignmentReturn);
+      });
+      items.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+      callback(items, !snapshot.metadata.fromCache);
+    },
+    (error) => reportSnapshotError(error, OperationType.LIST, path, onError)
+  );
+}
+
+export function subscribeToCashCloseouts(
+  callback: (items: CashCloseout[], fromServer: boolean) => void,
+  onError?: (err: Error) => void
+) {
+  const path = COLLECTIONS.CASH_CLOSEOUTS;
+  return onSnapshot(
+    collection(db, path),
+    (snapshot) => {
+      const items: CashCloseout[] = [];
+      snapshot.forEach((docSnap) => {
+        items.push(docSnap.data() as CashCloseout);
+      });
+      items.sort((a, b) => new Date(b.closedAt).getTime() - new Date(a.closedAt).getTime());
+      callback(items, !snapshot.metadata.fromCache);
+    },
+    (error) => reportSnapshotError(error, OperationType.LIST, path, onError)
+  );
+}
+
+export function subscribeToPurchaseOrders(
+  callback: (items: PurchaseOrder[], fromServer: boolean) => void,
+  onError?: (err: Error) => void
+) {
+  const path = COLLECTIONS.PURCHASE_ORDERS;
+  return onSnapshot(
+    collection(db, path),
+    (snapshot) => {
+      const items: PurchaseOrder[] = [];
+      snapshot.forEach((docSnap) => {
+        items.push(docSnap.data() as PurchaseOrder);
+      });
+      items.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+      callback(items, !snapshot.metadata.fromCache);
+    },
+    (error) => reportSnapshotError(error, OperationType.LIST, path, onError)
+  );
 }
 
 /**
@@ -657,6 +723,42 @@ export async function syncDeleteExchangeTransaction(txId: string) {
   const path = `${COLLECTIONS.EXCHANGE_TRANSACTIONS}/${txId}`;
   try {
     await deleteDoc(doc(db, COLLECTIONS.EXCHANGE_TRANSACTIONS, txId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function syncSaveConsignmentReturn(record: ConsignmentReturn) {
+  const path = `${COLLECTIONS.CONSIGNMENT_RETURNS}/${record.id}`;
+  try {
+    await setDoc(doc(db, COLLECTIONS.CONSIGNMENT_RETURNS, record.id), sanitizeForFirestore(record));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function syncSaveCashCloseout(record: CashCloseout) {
+  const path = `${COLLECTIONS.CASH_CLOSEOUTS}/${record.id}`;
+  try {
+    await setDoc(doc(db, COLLECTIONS.CASH_CLOSEOUTS, record.id), sanitizeForFirestore(record));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function syncSavePurchaseOrder(order: PurchaseOrder) {
+  const path = `${COLLECTIONS.PURCHASE_ORDERS}/${order.id}`;
+  try {
+    await setDoc(doc(db, COLLECTIONS.PURCHASE_ORDERS, order.id), sanitizeForFirestore(order));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function syncDeletePurchaseOrder(orderId: string) {
+  const path = `${COLLECTIONS.PURCHASE_ORDERS}/${orderId}`;
+  try {
+    await deleteDoc(doc(db, COLLECTIONS.PURCHASE_ORDERS, orderId));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }

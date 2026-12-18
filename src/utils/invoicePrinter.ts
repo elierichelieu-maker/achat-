@@ -596,13 +596,13 @@ export function generatePrintableHTML(
   <style>
     @page { size: A4 portrait; margin: 12mm; }
     body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      font-family: "Times New Roman", Times, Georgia, serif;
       color: #0f172a;
       background: #ffffff;
       margin: 0;
       padding: 16px;
-      font-size: 12px;
-      line-height: 1.4;
+      font-size: 12pt;
+      line-height: 1.45;
     }
     .header-bar { height: 4px; background: #f59e0b; margin-bottom: 20px; border-radius: 2px; }
     .flex { display: flex; justify-content: space-between; }
@@ -845,17 +845,36 @@ export async function downloadPrintableHTML(
 }
 
 /**
- * Share invoice summary formatted for WhatsApp or SMS
+ * Build a WhatsApp share URL for a sale invoice without calling window.open (iFrame safe).
  */
-export function shareInvoiceViaWhatsApp(sale: Sale, settings?: AppSettings) {
-  const companyName = settings?.companyName || 'OptiBoissons & Vins SAS';
+export function shareInvoiceViaWhatsApp(
+  sale: Sale,
+  settings?: AppSettings,
+  customerPhone?: string,
+  shareUrl?: string
+): string {
+  const companyName = settings?.companyName || 'DistriBoissons & Vins SAS';
   const tvaAmount = sale.totalTTC - sale.totalHT;
+  const totalPaid = Array.isArray(sale.payments) && sale.payments.length > 0
+    ? sale.payments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0)
+    : typeof sale.paidAmount === 'number'
+    ? sale.paidAmount
+    : sale.status === 'completed'
+    ? sale.totalTTC
+    : 0;
+  const remaining = Math.max(0, sale.totalTTC - totalPaid);
 
   let text = `*${companyName.toUpperCase()}*\n`;
   text += `*Facture N° : ${sale.invoiceNumber}*\n`;
   text += `Date : ${new Date(sale.date).toLocaleDateString('fr-FR')}\n`;
   text += `Client : ${sale.customerName} ${sale.customerCompany ? `(${sale.customerCompany})` : ''}\n`;
-  text += `Statut : ${sale.status === 'completed' ? 'PAYÉE' : 'EN ATTENTE'}\n`;
+  text += `Statut : ${
+    sale.status === 'completed' || remaining <= 0.01
+      ? 'PAYÉE'
+      : totalPaid > 0
+      ? 'PARTIELLE'
+      : 'EN ATTENTE'
+  }\n`;
   text += `--------------------------\n`;
   sale.items.forEach((it) => {
     text += `• ${it.quantity}x ${it.productName} = ${it.totalPrice.toLocaleString('fr-FR')} HTG\n`;
@@ -864,9 +883,18 @@ export function shareInvoiceViaWhatsApp(sale: Sale, settings?: AppSettings) {
   text += `Total HT : ${sale.totalHT.toLocaleString('fr-FR')} HTG\n`;
   text += `TVA : ${tvaAmount.toLocaleString('fr-FR')} HTG\n`;
   text += `*TOTAL TTC : ${sale.totalTTC.toLocaleString('fr-FR')} HTG*\n`;
+  if (totalPaid > 0 && remaining > 0.01) {
+    text += `Déjà payé : ${totalPaid.toLocaleString('fr-FR')} HTG\n`;
+    text += `*Solde dû : ${remaining.toLocaleString('fr-FR')} HTG*\n`;
+  }
   text += `Paiement : ${sale.paymentMethod.toUpperCase()}\n`;
+  if (shareUrl) {
+    text += `Reçu en ligne : ${shareUrl}\n`;
+  }
   text += `Merci de votre confiance !`;
 
-  const url = `https://wa.me/?text=${encodeURIComponent(text)}`;
-  window.open(url, '_blank');
+  const digits = (customerPhone || '').replace(/\D/g, '');
+  const normalizedPhone = digits.length === 8 ? `509${digits}` : digits;
+  const base = normalizedPhone ? `https://wa.me/${normalizedPhone}` : 'https://wa.me/';
+  return `${base}?text=${encodeURIComponent(text)}`;
 }

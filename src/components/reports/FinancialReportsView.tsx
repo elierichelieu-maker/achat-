@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { Sale, Product, Seller, TimeRange } from '../../types';
+import { Sale, Product, Seller, TimeRange, ExchangeTransaction, CashCloseout, AppSettings } from '../../types';
 import {
   FileText,
   Download,
@@ -17,25 +17,37 @@ import {
   Percent,
   CheckCircle2,
   Users,
+  Wallet,
 } from 'lucide-react';
 import { formatHTG } from '../../utils/formatters';
 import { InteractiveRevenueChart } from '../charts/InteractiveRevenueChart';
 import { CategoryProfitabilityChart } from '../charts/CategoryProfitabilityChart';
 import { HorizontalSellersChart } from '../charts/HorizontalSellersChart';
+import { CashCloseoutPanel } from './CashCloseoutPanel';
 
 interface FinancialReportsViewProps {
   sales: Sale[];
   products: Product[];
   sellers: Seller[];
+  exchangeTransactions?: ExchangeTransaction[];
+  closeouts?: CashCloseout[];
+  settings?: AppSettings;
+  operatorName?: string;
+  onSaveCloseout?: (closeout: Omit<CashCloseout, 'id' | 'closedAt' | 'operator' | 'status'>) => void;
 }
 
 export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
   sales,
   products,
   sellers,
+  exchangeTransactions = [],
+  closeouts = [],
+  settings,
+  operatorName = 'Administrateur',
+  onSaveCloseout,
 }) => {
   const [timeRange, setTimeRange] = useState<TimeRange>('30d');
-  const [activeSection, setActiveSection] = useState<'all' | 'tables' | 'charts'>('all');
+  const [activeSection, setActiveSection] = useState<'all' | 'tables' | 'charts' | 'closeout'>('all');
 
   // Simulation state for margin optimization
   const [simulationPriceChange, setSimulationPriceChange] = useState<number>(0);
@@ -242,7 +254,7 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
             <button
               type="button"
               onClick={() => setActiveSection('charts')}
-              className={`px-3 py-1.5 rounded-md font-medium transition-all flex items-center gap-1.5 ${
+              className={`px-3 py-1.5 rounded-md font-medium transition-all flex items-center gap-1.5 cursor-pointer ${
                 activeSection === 'charts'
                   ? 'bg-white text-slate-900 font-semibold shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -250,6 +262,18 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
             >
               <BarChart3 className="w-3.5 h-3.5 text-indigo-600" />
               <span>Graphiques</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveSection('closeout')}
+              className={`px-3 py-1.5 rounded-md font-medium transition-all flex items-center gap-1.5 cursor-pointer ${
+                activeSection === 'closeout'
+                  ? 'bg-white text-slate-900 font-semibold shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Wallet className="w-3.5 h-3.5 text-emerald-600" />
+              <span>Clôture de Caisse</span>
             </button>
           </div>
 
@@ -312,6 +336,20 @@ export const FinancialReportsView: React.FC<FinancialReportsViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Clôture de Caisse Quotidienne (Ventes + Change) */}
+      {activeSection === 'closeout' && (
+        <CashCloseoutPanel
+          sales={sales}
+          exchangeTransactions={exchangeTransactions}
+          closeouts={closeouts}
+          onSaveCloseout={(closeout) => {
+            if (onSaveCloseout) {
+              onSaveCloseout(closeout);
+            }
+          }}
+        />
+      )}
 
       {/* ========================================================
           PARTIE 1: LE RAPPORT FINANCIER & BILAN CHIFFRE

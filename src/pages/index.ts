@@ -6,4 +6,5 @@ export { CustomersPage } from './CustomersPage';
 export { ExchangePage } from './ExchangePage';
 export { ReportsPage } from './ReportsPage';
 export { UsersPage } from './UsersPage';
+export { GoogleDrivePage } from './GoogleDrivePage';
 export { SettingsPage } from './SettingsPage';

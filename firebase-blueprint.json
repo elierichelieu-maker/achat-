@@ -170,6 +170,69 @@
         "notes": { "type": "string" }
       },
       "required": ["id", "date", "type", "fromCurrency", "toCurrency", "amountFrom", "amountTo", "operator"]
+    },
+    "ConsignmentReturn": {
+      "title": "ConsignmentReturn",
+      "description": "Retour de fûts ou casiers consignés avec remboursement de caution",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "date": { "type": "string" },
+        "customerId": { "type": "string" },
+        "customerName": { "type": "string" },
+        "customerCompany": { "type": "string" },
+        "kegsReturned": { "type": "number" },
+        "cratesReturned": { "type": "number" },
+        "refundAmount": { "type": "number" },
+        "condition": { "type": "string" },
+        "operator": { "type": "string" }
+      },
+      "required": ["id", "date", "customerId", "kegsReturned", "cratesReturned", "refundAmount"]
+    },
+    "CashCloseout": {
+      "title": "CashCloseout",
+      "description": "Clôture journalière de caisse ventes et bureau de change",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "date": { "type": "string" },
+        "closedAt": { "type": "string" },
+        "operator": { "type": "string" },
+        "expectedCashHTG": { "type": "number" },
+        "countedCashHTG": { "type": "number" },
+        "varianceHTG": { "type": "number" },
+        "status": { "type": "string" }
+      },
+      "required": ["id", "date", "closedAt", "operator", "expectedCashHTG", "countedCashHTG", "status"]
+    },
+    "PurchaseOrder": {
+      "title": "PurchaseOrder",
+      "description": "Bon de commande fournisseur et réapprovisionnement",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "orderNumber": { "type": "string" },
+        "supplierName": { "type": "string" },
+        "date": { "type": "string" },
+        "status": { "type": "string" },
+        "totalCost": { "type": "number" },
+        "createdBy": { "type": "string" }
+      },
+      "required": ["id", "orderNumber", "supplierName", "date", "status", "totalCost"]
+    },
+    "UserRoleRecord": {
+      "title": "UserRoleRecord",
+      "description": "Rôle RBAC (admin ou seller) associé à un compte Google Authentifié",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "displayName": { "type": "string" },
+        "role": { "type": "string" },
+        "sellerId": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["uid", "email", "role"]
     }
   },
   "firestore": {
@@ -187,7 +250,7 @@
     },
     "/sales/{saleId}": {
       "schema": "Sale",
-      "description": "Bons de commande, factures et encaissements"
+      "description": "Bons de commande, factures et encaissements partiels"
     },
     "/movements/{movementId}": {
       "schema": "StockMovement",
@@ -195,7 +258,7 @@
     },
     "/settings/{settingId}": {
       "schema": "AppSettings",
-      "description": "Configuration globale de l'entreprise et consignes"
+      "description": "Configuration globale de l'entreprise, consignes et export mensuel Drive"
     },
     "/exchange_rates/{rateId}": {
       "schema": "ExchangeRateConfig",
@@ -204,6 +267,22 @@
     "/exchange_transactions/{transactionId}": {
       "schema": "ExchangeTransaction",
       "description": "Historique des opérations de change"
+    },
+    "/consignment_returns/{returnId}": {
+      "schema": "ConsignmentReturn",
+      "description": "Retours de fûts et casiers consignés"
+    },
+    "/cash_closeouts/{closeoutId}": {
+      "schema": "CashCloseout",
+      "description": "Clôtures journalières de caisse ventes et change"
+    },
+    "/purchase_orders/{orderId}": {
+      "schema": "PurchaseOrder",
+      "description": "Bons de commande fournisseurs et réceptions en stock"
+    },
+    "/user_roles/{uid}": {
+      "schema": "UserRoleRecord",
+      "description": "Contrôle d'accès par rôle (admin / seller)"
     }
   }
 }

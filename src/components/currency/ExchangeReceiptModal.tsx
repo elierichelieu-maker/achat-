@@ -11,12 +11,14 @@ import {
   getExchangeOperationLabel,
   getExchangeReceiptNumber,
 } from '../../utils/exchangeReceiptPrinter';
+import { buildShareableExchangeReceiptUrl } from '../../utils/shareableReceipt';
 import { WaterBottleLogo } from '../common/WaterBottleLogo';
 import {
   CheckCircle2,
   Copy,
   Download,
   FileText,
+  Link2,
   Loader2,
   Phone,
   Printer,
@@ -88,7 +90,8 @@ export const ExchangeReceiptModal: React.FC<ExchangeReceiptModalProps> = ({
   const toLabel = formatExchangeAmount(transaction.amountTo, transaction.toCurrency);
   const hasBillDetails =
     typeof transaction.billAmountHTG === 'number' && transaction.billAmountHTG > 0;
-  const whatsappUrl = buildExchangeWhatsAppUrl(transaction, settings);
+  const shareUrl = buildShareableExchangeReceiptUrl(transaction, settings);
+  const whatsappUrl = buildExchangeWhatsAppUrl(transaction, settings, shareUrl);
 
   const showTempNotice = (msg: string) => {
     setNotice(msg);
@@ -125,10 +128,19 @@ export const ExchangeReceiptModal: React.FC<ExchangeReceiptModalProps> = ({
   };
 
   const handleCopySummary = async () => {
-    const summary = buildExchangeReceiptSummaryText(transaction, settings);
+    const summary = buildExchangeReceiptSummaryText(transaction, settings, shareUrl);
     try {
       await navigator.clipboard.writeText(summary);
       showTempNotice('Récapitulatif de la facture copié dans le presse-papier.');
+    } catch {
+      showTempNotice('Copie automatique indisponible sur ce navigateur.');
+    }
+  };
+
+  const handleCopyShareLink = async () => {
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      showTempNotice('Lien du reçu client copié dans le presse-papier.');
     } catch {
       showTempNotice('Copie automatique indisponible sur ce navigateur.');
     }
@@ -250,6 +262,15 @@ export const ExchangeReceiptModal: React.FC<ExchangeReceiptModalProps> = ({
             >
               <Copy className="w-3.5 h-3.5" />
               <span>Copier le reçu</span>
+            </button>
+            <span className="text-slate-300">|</span>
+            <button
+              type="button"
+              onClick={handleCopyShareLink}
+              className="inline-flex items-center gap-1 text-blue-700 hover:text-blue-900 font-semibold cursor-pointer"
+            >
+              <Link2 className="w-3.5 h-3.5" />
+              <span>Copier le lien client</span>
             </button>
             <span className="text-slate-300">|</span>
             <a

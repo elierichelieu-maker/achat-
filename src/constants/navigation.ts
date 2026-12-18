@@ -9,6 +9,7 @@ import {
   UserCog,
   ArrowLeftRight,
   FileText,
+  HardDrive,
 } from 'lucide-react';
 import { ActiveTab } from '../types';
 
@@ -35,6 +36,7 @@ export const NAVIGATION_TABS: NavTabConfig[] = [
   { id: 'exchange', label: 'Change USD / DOP', shortLabel: 'Change', icon: ArrowLeftRight, description: 'Devises HTG' },
   { id: 'reports', label: 'Rapports Financiers', shortLabel: 'Rapports', icon: FileSpreadsheet, description: 'Marges & CA' },
   { id: 'users', label: 'Utilisateurs & Équipe', shortLabel: 'Équipe', icon: UserCog, description: 'Vendeurs' },
+  { id: 'drive', label: 'Google Drive', shortLabel: 'Drive', icon: HardDrive, description: 'Sauvegardes & Fichiers' },
   { id: 'settings', label: 'Paramètres', shortLabel: 'Config', icon: Settings, description: 'Configuration' },
 ];
 

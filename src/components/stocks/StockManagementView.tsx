@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
-import { Product, StockMovement, Customer, AppSettings, getEffectiveStockThreshold } from '../../types';
-import { AlertTriangle, Plus, Search, ArrowDownRight, ArrowUpRight, RefreshCw, Download, CheckCircle, Package, Edit, Trash2, X, Lock, Crown, Shield, CalendarClock, SlidersHorizontal, BellRing, RotateCcw } from 'lucide-react';
+import { Product, StockMovement, Customer, AppSettings, PurchaseOrder, getEffectiveStockThreshold } from '../../types';
+import { AlertTriangle, Plus, Search, ArrowDownRight, ArrowUpRight, RefreshCw, Download, CheckCircle, Package, Edit, Trash2, X, Lock, Crown, Shield, CalendarClock, SlidersHorizontal, BellRing, RotateCcw, ClipboardList } from 'lucide-react';
 import { formatHTG, formatDateFR } from '../../utils/formatters';
 import { validateProductInput } from '../../utils/validators';
 import { useTableControls } from '../../hooks/useTableControls';
@@ -8,12 +8,17 @@ import { SortableHeader } from '../common/SortableHeader';
 import { TablePagination } from '../common/TablePagination';
 import { ConfirmDialog } from '../common/ConfirmDialog';
 import { getDaysUntilExpiration } from '../dashboard/ExpirationAlertsSection';
+import { PurchaseOrdersPanel } from './PurchaseOrdersPanel';
 
 interface StockManagementViewProps {
   products: Product[];
   movements: StockMovement[];
   customers?: Customer[];
   settings?: AppSettings;
+  purchaseOrders?: PurchaseOrder[];
+  onSavePurchaseOrder?: (order: Omit<PurchaseOrder, 'id' | 'createdBy'> & { id?: string }) => void;
+  onUpdateOrderStatus?: (orderId: string, status: PurchaseOrder['status']) => void;
+  onReceivePurchaseOrder?: (orderId: string) => void;
   onUpdateProduct: (product: Product) => void;
   onAddProduct: (product: Omit<Product, 'id' | 'updatedAt'>) => void;
   onRestock: (productId: string, quantity: number, reason?: string) => void;
@@ -26,12 +31,17 @@ export const StockManagementView: React.FC<StockManagementViewProps> = ({
   movements,
   customers = [],
   settings,
+  purchaseOrders = [],
+  onSavePurchaseOrder,
+  onUpdateOrderStatus,
+  onReceivePurchaseOrder,
   onUpdateProduct,
   onAddProduct,
   onRestock,
   onDeleteProduct,
-  isAdmin = true,
+  isAdmin = false,
 }) => {
+  const [activeSubTab, setActiveSubTab] = useState<'inventory' | 'purchase_orders'>('inventory');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'low' | 'out' | 'expiring' | 'healthy'>('all');
@@ -518,6 +528,60 @@ export const StockManagementView: React.FC<StockManagementViewProps> = ({
         </div>
       )}
 
+      {/* Sub-tab Switcher: Inventaire vs Bons de Commande / Réappro */}
+      <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl border border-slate-200 w-fit">
+        <button
+          type="button"
+          onClick={() => setActiveSubTab('inventory')}
+          className={`px-4 py-2 rounded-lg text-xs font-semibold transition-all flex items-center gap-2 cursor-pointer ${
+            activeSubTab === 'inventory'
+              ? 'bg-white text-slate-900 shadow-xs'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <Package className="w-4 h-4" />
+          <span>Inventaire ({products.length})</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveSubTab('purchase_orders')}
+          className={`px-4 py-2 rounded-lg text-xs font-semibold transition-all flex items-center gap-2 cursor-pointer ${
+            activeSubTab === 'purchase_orders'
+              ? 'bg-white text-slate-900 shadow-xs'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <ClipboardList className="w-4 h-4 text-amber-600" />
+          <span>Bons de Commande / Réappro ({purchaseOrders.length})</span>
+        </button>
+      </div>
+
+      {activeSubTab === 'purchase_orders' ? (
+        <PurchaseOrdersPanel
+          products={products}
+          purchaseOrders={purchaseOrders}
+          settings={settings}
+          onSavePurchaseOrder={(order) => {
+            if (onSavePurchaseOrder) {
+              onSavePurchaseOrder(order);
+              showToast(`Bon de commande ${order.orderNumber} enregistré.`, 'success');
+            }
+          }}
+          onUpdateOrderStatus={(orderId, status) => {
+            if (onUpdateOrderStatus) {
+              onUpdateOrderStatus(orderId, status);
+              showToast('Statut du bon de commande mis à jour.', 'info');
+            }
+          }}
+          onReceivePurchaseOrder={(orderId) => {
+            if (onReceivePurchaseOrder) {
+              onReceivePurchaseOrder(orderId);
+              showToast('Réception validée : les quantités ont été ajoutées au stock.', 'success');
+            }
+          }}
+        />
+      ) : (
+        <>
       {/* Non-Admin Informational Banner */}
       {!isAdmin && (
         <div className="p-3.5 rounded-xl bg-blue-50/90 border border-blue-200 text-blue-900 text-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-2xs">
@@ -1036,6 +1100,8 @@ export const StockManagementView: React.FC<StockManagementViewProps> = ({
           itemLabel="produits"
         />
       </div>
+        </>
+      )}
 
       {/* Restock Modal */}
       {restockItem && (

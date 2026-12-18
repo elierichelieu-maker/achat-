@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { Seller, Sale, Customer, ActiveTab } from './types';
 import { INITIAL_SELLERS } from './data/mockData';
 import { DashboardPage } from './pages/DashboardPage';
@@ -9,6 +9,10 @@ import {
 } from './constants/navigation';
 import { useAppData } from './hooks/useAppData';
 import { sellersService } from './services/dataService';
+import { signOutFromApp } from './services/authService';
+import { decodeShareableReceiptParam } from './utils/shareableReceipt';
+import { GoogleAuthGate } from './components/auth/GoogleAuthGate';
+import { SharedReceiptView } from './components/auth/SharedReceiptView';
 import { DashboardSkeleton, ViewLoadingFallback } from './components/common/LoadingSkeleton';
 import { StatusFeedbackBanner } from './components/common/StatusFeedbackBanner';
 import { CollapsibleSection } from './components/common/CollapsibleSection';
@@ -63,6 +67,9 @@ const ReportsPage = React.lazy(() =>
 const UsersPage = React.lazy(() =>
   import('./pages/UsersPage').then((m) => ({ default: m.UsersPage }))
 );
+const GoogleDrivePage = React.lazy(() =>
+  import('./pages/GoogleDrivePage').then((m) => ({ default: m.GoogleDrivePage }))
+);
 const SettingsPage = React.lazy(() =>
   import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage }))
 );
@@ -96,8 +103,13 @@ const CloudSyncCenterModal = React.lazy(() =>
  * - Permet de minimiser le panneau DistriBoissons/Menu Principal, l'en-tête mobile et chaque section métier.
  */
 export default function App() {
-  // État centralisé des données et mutations Cloud/Local
+  // État centralisé des données, authentification Google et mutations Cloud/Local
   const {
+    isAuthReady,
+    authUser,
+    userRole,
+    isAdmin,
+    userRoles,
     products,
     sellers,
     sales,
@@ -106,6 +118,9 @@ export default function App() {
     settings,
     exchangeRates,
     exchangeTransactions,
+    consignmentReturns,
+    cashCloseouts,
+    purchaseOrders,
     setSellers,
     isInitialLoading,
     isCloudConnected,
@@ -116,12 +131,19 @@ export default function App() {
     clearActionSuccess,
     retryCloudSync,
     handleCompleteSale,
+    handleRecordSalePayment,
     handleRestock,
     handleAddProduct,
     handleUpdateProduct,
     handleDeleteProduct,
     handleAddCustomer,
     handleUpdateCustomer,
+    handleRecordConsignmentReturn,
+    handleSaveCashCloseout,
+    handleSavePurchaseOrder,
+    handleUpdatePurchaseOrderStatus,
+    handleReceivePurchaseOrder,
+    handleUpdateUserRole,
     handleAddSeller,
     handleUpdateSeller,
     handleDeleteSeller,
@@ -130,8 +152,19 @@ export default function App() {
     handleDeleteExchangeTransaction,
     handleSaveSettings,
     handleUpdateSaleStatus,
+    handleImportBackupData,
     handleResetAllData,
   } = useAppData();
+
+  const sharedReceiptPayload = useMemo(() => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return decodeShareableReceiptParam(params.get('recu'));
+    } catch {
+      return null;
+    }
+  }, []);
 
   // États de navigation et modales
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
@@ -207,8 +240,6 @@ export default function App() {
   });
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
-
-  const isAdmin = true;
 
   // Persistance des préférences d'affichage et de minimisation
   useEffect(() => {
@@ -470,8 +501,44 @@ export default function App() {
     exchange: `${exchangeTransactions.length} opérations`,
     reports: `Analyse CA & marges`,
     users: `${sellers.length} membres`,
+    drive: `Sauvegardes & fichiers`,
     settings: settings.companyName || 'Entreprise',
   };
+
+  const saleToPrintCustomerPhone = saleToPrint
+    ? customers.find((c) => {
+        const comp = (saleToPrint.customerCompany || '').trim().toLowerCase();
+        const name = (saleToPrint.customerName || '').trim().toLowerCase();
+        return (
+          (comp && c.company.trim().toLowerCase() === comp) ||
+          (name && c.name.trim().toLowerCase() === name)
+        );
+      })?.phone
+    : undefined;
+
+  // Vue publique en lecture seule pour un reçu partagé (?recu=...)
+  if (sharedReceiptPayload) {
+    return <SharedReceiptView payload={sharedReceiptPayload} />;
+  }
+
+  // Chargement initial de la session Google
+  if (!isAuthReady) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="text-center space-y-2">
+          <div className="w-10 h-10 rounded-xl bg-amber-600 text-white flex items-center justify-center mx-auto">
+            <WaterBottleLogo className="w-6 h-6 text-white" />
+          </div>
+          <p className="text-sm font-semibold text-slate-700">Vérification de la session...</p>
+        </div>
+      </div>
+    );
+  }
+
+  // Barrière d'authentification Google obligatoire avant d'accéder aux données
+  if (!authUser) {
+    return <GoogleAuthGate companyName={settings.companyName || 'OptiVente Pro'} />;
+  }
 
   return (
     <div className="min-h-screen overflow-x-clip bg-slate-50 text-slate-900 flex flex-col font-sans selection:bg-amber-100 selection:text-amber-900">
@@ -626,14 +693,13 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => {
-                        setCurrentUser(INITIAL_SELLERS[0]);
                         try {
                           localStorage.removeItem(STORAGE_KEYS.CURRENT_USER);
                         } catch (e) {
                           console.error(e);
                         }
                         setIsUserMenuOpen(false);
-                        setIsLoginModalOpen(true);
+                        signOutFromApp();
                       }}
                       className="w-full text-left px-3 py-2 text-xs text-rose-600 hover:bg-rose-50 rounded-lg flex items-center gap-2 transition font-medium cursor-pointer"
                     >
@@ -903,6 +969,10 @@ export default function App() {
                       movements={movements}
                       customers={customers}
                       settings={settings}
+                      purchaseOrders={purchaseOrders}
+                      onSavePurchaseOrder={handleSavePurchaseOrder}
+                      onUpdateOrderStatus={handleUpdatePurchaseOrderStatus}
+                      onReceivePurchaseOrder={handleReceivePurchaseOrder}
                       onUpdateProduct={handleUpdateProduct}
                       onAddProduct={handleAddProduct}
                       onRestock={handleRestock}
@@ -914,6 +984,10 @@ export default function App() {
                   {activeTab === 'customers' && (
                     <CustomersPage
                       customers={customers}
+                      sales={sales}
+                      consignmentReturns={consignmentReturns}
+                      settings={settings}
+                      onRecordConsignmentReturn={handleRecordConsignmentReturn}
                       onAddCustomer={handleAddCustomer}
                       onUpdateCustomer={handleUpdateCustomer}
                       onStartSaleForCustomer={handleStartSaleForCustomer}
@@ -946,6 +1020,7 @@ export default function App() {
                       settings={settings}
                       exchangeRates={exchangeRates}
                       onUpdateSaleStatus={handleUpdateSaleStatus}
+                      onRecordSalePayment={handleRecordSalePayment}
                       onOpenNewSale={() => {
                         setSelectedSellerForSale(currentUser?.id || undefined);
                         setSelectedCustomerForSale(null);
@@ -969,7 +1044,14 @@ export default function App() {
                   )}
 
                   {(activeTab === 'reports' || activeTab === 'profitability') && (
-                    <ReportsPage sales={sales} products={products} sellers={sellers} />
+                    <ReportsPage
+                      sales={sales}
+                      products={products}
+                      sellers={sellers}
+                      exchangeTransactions={exchangeTransactions}
+                      closeouts={cashCloseouts}
+                      onSaveCloseout={handleSaveCashCloseout}
+                    />
                   )}
 
                   {(activeTab === 'users' || activeTab === 'sellers') && (
@@ -984,6 +1066,28 @@ export default function App() {
                       onSelectCurrentUser={(u) => handleLoginSuccess(u)}
                       onOpenLoginModal={() => setIsLoginModalOpen(true)}
                       isAdmin={isAdmin}
+                      userRoles={userRoles}
+                      authUid={authUser.uid}
+                      onUpdateUserRole={handleUpdateUserRole}
+                    />
+                  )}
+
+                  {activeTab === 'drive' && (
+                    <GoogleDrivePage
+                      fullData={{
+                        products,
+                        sellers,
+                        customers,
+                        sales,
+                        movements,
+                        settings,
+                        exchangeRates,
+                        exchangeTransactions,
+                      }}
+                      onImportBackupData={handleImportBackupData}
+                      onUpdateSettings={handleSaveSettings}
+                      consignmentReturns={consignmentReturns}
+                      cashCloseouts={cashCloseouts}
                     />
                   )}
 
@@ -995,6 +1099,7 @@ export default function App() {
                       onResetAllData={handleResetAllData}
                       onOpenMobileGuide={() => setIsMobileGuideOpen(true)}
                       onOpenCloudSync={() => setIsSyncCenterOpen(true)}
+                      onOpenGoogleDrive={() => handleTabSelect('drive')}
                     />
                   )}
 
@@ -1108,6 +1213,10 @@ export default function App() {
                             movements={movements}
                             customers={customers}
                             settings={settings}
+                            purchaseOrders={purchaseOrders}
+                            onSavePurchaseOrder={handleSavePurchaseOrder}
+                            onUpdateOrderStatus={handleUpdatePurchaseOrderStatus}
+                            onReceivePurchaseOrder={handleReceivePurchaseOrder}
                             onUpdateProduct={handleUpdateProduct}
                             onAddProduct={handleAddProduct}
                             onRestock={handleRestock}
@@ -1142,6 +1251,7 @@ export default function App() {
                             settings={settings}
                             exchangeRates={exchangeRates}
                             onUpdateSaleStatus={handleUpdateSaleStatus}
+                            onRecordSalePayment={handleRecordSalePayment}
                             onOpenNewSale={() => {
                               setSelectedSellerForSale(currentUser?.id || undefined);
                               setSelectedCustomerForSale(null);
@@ -1154,6 +1264,10 @@ export default function App() {
                         {tab.id === 'customers' && (
                           <CustomersPage
                             customers={customers}
+                            sales={sales}
+                            consignmentReturns={consignmentReturns}
+                            settings={settings}
+                            onRecordConsignmentReturn={handleRecordConsignmentReturn}
                             onAddCustomer={handleAddCustomer}
                             onUpdateCustomer={handleUpdateCustomer}
                             onStartSaleForCustomer={handleStartSaleForCustomer}
@@ -1174,7 +1288,14 @@ export default function App() {
                         )}
 
                         {tab.id === 'reports' && (
-                          <ReportsPage sales={sales} products={products} sellers={sellers} />
+                          <ReportsPage
+                            sales={sales}
+                            products={products}
+                            sellers={sellers}
+                            exchangeTransactions={exchangeTransactions}
+                            closeouts={cashCloseouts}
+                            onSaveCloseout={handleSaveCashCloseout}
+                          />
                         )}
 
                         {tab.id === 'users' && (
@@ -1189,6 +1310,28 @@ export default function App() {
                             onSelectCurrentUser={(u) => handleLoginSuccess(u)}
                             onOpenLoginModal={() => setIsLoginModalOpen(true)}
                             isAdmin={isAdmin}
+                            userRoles={userRoles}
+                            authUid={authUser.uid}
+                            onUpdateUserRole={handleUpdateUserRole}
+                          />
+                        )}
+
+                        {tab.id === 'drive' && (
+                          <GoogleDrivePage
+                            fullData={{
+                              products,
+                              sellers,
+                              customers,
+                              sales,
+                              movements,
+                              settings,
+                              exchangeRates,
+                              exchangeTransactions,
+                            }}
+                            onImportBackupData={handleImportBackupData}
+                            onUpdateSettings={handleSaveSettings}
+                            consignmentReturns={consignmentReturns}
+                            cashCloseouts={cashCloseouts}
                           />
                         )}
 
@@ -1200,6 +1343,7 @@ export default function App() {
                             onResetAllData={handleResetAllData}
                             onOpenMobileGuide={() => setIsMobileGuideOpen(true)}
                             onOpenCloudSync={() => setIsSyncCenterOpen(true)}
+                            onOpenGoogleDrive={() => handleTabSelect('drive')}
                           />
                         )}
                       </CollapsibleSection>
@@ -1400,6 +1544,7 @@ export default function App() {
           <InvoiceReceiptModal
             sale={saleToPrint}
             settings={settings}
+            customerPhone={saleToPrintCustomerPhone}
             onClose={() => setSaleToPrint(null)}
             onUpdateSettings={handleSaveSettings}
           />
@@ -1425,7 +1570,14 @@ export default function App() {
             onClose={() => setIsLoginModalOpen(false)}
             sellers={sellers}
             currentUser={currentUser}
-            onLoginSuccess={handleLoginSuccess}
+            authEmail={authUser.email}
+            authDisplayName={authUser.displayName}
+            userRole={userRole}
+            onSelectSellerProfile={handleLoginSuccess}
+            onSignOut={() => {
+              setIsLoginModalOpen(false);
+              signOutFromApp();
+            }}
           />
         )}
 
@@ -1445,6 +1597,10 @@ export default function App() {
             }}
             lastSyncTime={lastSyncTime}
             isCloudConnected={isCloudConnected}
+            onOpenGoogleDrive={() => {
+              setIsSyncCenterOpen(false);
+              handleTabSelect('drive');
+            }}
           />
         )}
       </React.Suspense>

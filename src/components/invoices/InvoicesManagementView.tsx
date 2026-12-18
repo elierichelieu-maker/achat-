@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
-import { Sale, Seller, Product, Customer, AppSettings, ExchangeRateConfig } from '../../types';
+import { Sale, Seller, Product, Customer, AppSettings, ExchangeRateConfig, getSalePaymentSummary } from '../../types';
 import { formatHTG, formatUSD, formatDOP, formatDateFR } from '../../utils/formatters';
+import { buildShareableSaleReceiptUrl, buildSaleWhatsAppUrl } from '../../utils/shareableReceipt';
 import { WaterBottleLogo } from '../common/WaterBottleLogo';
 import { useTableControls } from '../../hooks/useTableControls';
 import { SortableHeader } from '../common/SortableHeader';
@@ -32,6 +33,9 @@ import {
   ArrowUpDown,
   RefreshCw,
   Landmark,
+  Share2,
+  Link2,
+  Wallet,
 } from 'lucide-react';
 import { executePrintOrDownload, downloadInvoicePDF } from '../../utils/invoicePrinter';
 
@@ -43,6 +47,7 @@ interface InvoicesManagementViewProps {
   settings: AppSettings;
   exchangeRates: ExchangeRateConfig;
   onUpdateSaleStatus: (saleId: string, newStatus: 'completed' | 'pending' | 'cancelled', paymentMethod?: Sale['paymentMethod']) => void;
+  onRecordSalePayment?: (saleId: string, amount: number, method: Sale['paymentMethod'], note?: string) => void;
   onOpenNewSale: () => void;
   onPrintSale?: (sale: Sale) => void;
 }
@@ -55,12 +60,13 @@ export const InvoicesManagementView: React.FC<InvoicesManagementViewProps> = ({
   settings,
   exchangeRates,
   onUpdateSaleStatus,
+  onRecordSalePayment,
   onOpenNewSale,
   onPrintSale,
 }) => {
   // Search & Filter States
   const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'completed' | 'pending' | 'overdue' | 'cancelled'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'completed' | 'partial' | 'pending' | 'overdue' | 'cancelled'>('all');
   const [paymentMethodFilter, setPaymentMethodFilter] = useState<string>('all');
   const [periodFilter, setPeriodFilter] = useState<'all' | 'today' | '7d' | '30d' | 'this_year'>('all');
   const [sortBy, setSortBy] = useState<'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc'>('date_desc');
@@ -69,12 +75,38 @@ export const InvoicesManagementView: React.FC<InvoicesManagementViewProps> = ({
   const [selectedInvoice, setSelectedInvoice] = useState<Sale | null>(null);
   const [invoiceToCancel, setInvoiceToCancel] = useState<Sale | null>(null);
 
+  // Partial payment modal state
+  const [paymentModalSale, setPaymentModalSale] = useState<Sale | null>(null);
+  const [paymentAmountInput, setPaymentAmountInput] = useState<string>('');
+  const [paymentMethodInput, setPaymentMethodInput] = useState<Sale['paymentMethod']>('especes');
+  const [paymentNoteInput, setPaymentNoteInput] = useState<string>('');
+
   // Status update confirmation toast or feedback
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
-  // Helper: check if invoice is overdue (e.g. pending and older than 30 days)
+  const findCustomerPhone = (sale: Sale): string | undefined => {
+    const comp = (sale.customerCompany || '').trim().toLowerCase();
+    const name = (sale.customerName || '').trim().toLowerCase();
+    const match = customers.find(
+      (c) =>
+        (comp && c.company.trim().toLowerCase() === comp) ||
+        (name && c.name.trim().toLowerCase() === name)
+    );
+    return match?.phone;
+  };
+
+  const getSaleDisplayStatus = (sale: Sale): 'completed' | 'partial' | 'pending' | 'cancelled' => {
+    if (sale.status === 'cancelled') return 'cancelled';
+    const summary = getSalePaymentSummary(sale);
+    if (summary.isFullyPaid) return 'completed';
+    if (summary.isPartiallyPaid) return 'partial';
+    return 'pending';
+  };
+
+  // Helper: check if invoice is overdue (unpaid or partial and past due date)
   const isInvoiceOverdue = (sale: Sale): boolean => {
-    if (sale.status !== 'pending') return false;
+    const displayStatus = getSaleDisplayStatus(sale);
+    if (displayStatus !== 'pending' && displayStatus !== 'partial') return false;
     const saleDate = new Date(sale.date);
     const dueDate = sale.dueDate ? new Date(sale.dueDate) : new Date(saleDate.getTime() + 30 * 24 * 60 * 60 * 1000);
     return new Date() > dueDate;
@@ -104,14 +136,17 @@ export const InvoicesManagementView: React.FC<InvoicesManagementViewProps> = ({
 
       // 2. Status filter
       let matchStatus = true;
+      const displayStatus = getSaleDisplayStatus(sale);
       if (statusFilter === 'completed') {
-        matchStatus = sale.status === 'completed';
+        matchStatus = displayStatus === 'completed';
+      } else if (statusFilter === 'partial') {
+        matchStatus = displayStatus === 'partial';
       } else if (statusFilter === 'pending') {
-        matchStatus = sale.status === 'pending' && !isInvoiceOverdue(sale);
+        matchStatus = displayStatus === 'pending' && !isInvoiceOverdue(sale);
       } else if (statusFilter === 'overdue') {
         matchStatus = isInvoiceOverdue(sale);
       } else if (statusFilter === 'cancelled') {
-        matchStatus = sale.status === 'cancelled';
+        matchStatus = displayStatus === 'cancelled';
       }
 
       // 3. Payment method filter
@@ -165,7 +200,7 @@ export const InvoicesManagementView: React.FC<InvoicesManagementViewProps> = ({
     },
   });
 
-  // Financial KPI totals calculated across all active sales (excluding cancelled for revenue)
+  // Financial KPI totals calculated using partial payment summaries
   const totalInvoicedTTC = useMemo(() => {
     return sales
       .filter((s) => s.status !== 'cancelled')
@@ -174,14 +209,18 @@ export const InvoicesManagementView: React.FC<InvoicesManagementViewProps> = ({
 
   const totalCollectedTTC = useMemo(() => {
     return sales
-      .filter((s) => s.status === 'completed')
-      .reduce((sum, s) => sum + s.totalTTC, 0);
+      .filter((s) => s.status !== 'cancelled')
+      .reduce((sum, s) => sum + getSalePaymentSummary(s).paidAmount, 0);
   }, [sales]);
 
   const totalPendingTTC = useMemo(() => {
     return sales
-      .filter((s) => s.status === 'pending')
-      .reduce((sum, s) => sum + s.totalTTC, 0);
+      .filter((s) => s.status !== 'cancelled')
+      .reduce((sum, s) => sum + getSalePaymentSummary(s).remainingBalance, 0);
+  }, [sales]);
+
+  const partialCount = useMemo(() => {
+    return sales.filter((s) => getSaleDisplayStatus(s) === 'partial').length;
   }, [sales]);
 
   const overdueCount = useMemo(() => {
@@ -189,6 +228,38 @@ export const InvoicesManagementView: React.FC<InvoicesManagementViewProps> = ({
   }, [sales]);
 
   const collectionRate = totalInvoicedTTC > 0 ? Math.round((totalCollectedTTC / totalInvoicedTTC) * 100) : 0;
+
+  const openPaymentModal = (sale: Sale) => {
+    const summary = getSalePaymentSummary(sale);
+    setPaymentModalSale(sale);
+    setPaymentAmountInput(summary.remainingBalance > 0 ? String(Math.round(summary.remainingBalance * 100) / 100) : '');
+    setPaymentMethodInput(sale.paymentMethod || 'especes');
+    setPaymentNoteInput('');
+  };
+
+  const handleConfirmPayment = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!paymentModalSale || !onRecordSalePayment) return;
+    const amt = parseFloat(paymentAmountInput);
+    const summary = getSalePaymentSummary(paymentModalSale);
+    if (!Number.isFinite(amt) || amt <= 0) return;
+    const clamped = Math.min(amt, summary.remainingBalance);
+    onRecordSalePayment(paymentModalSale.id, clamped, paymentMethodInput, paymentNoteInput.trim() || undefined);
+    setStatusNotice(`Paiement de ${formatHTG(clamped)} enregistré sur ${paymentModalSale.invoiceNumber}.`);
+    setTimeout(() => setStatusNotice(null), 4000);
+    setPaymentModalSale(null);
+  };
+
+  const handleCopyInvoiceLink = async (sale: Sale) => {
+    const url = buildShareableSaleReceiptUrl(sale, settings);
+    try {
+      await navigator.clipboard.writeText(url);
+      setStatusNotice(`Lien client copié pour la facture ${sale.invoiceNumber}.`);
+    } catch {
+      setStatusNotice('Copie automatique indisponible sur ce navigateur.');
+    }
+    setTimeout(() => setStatusNotice(null), 3500);
+  };
 
   // Handle CSV export of invoices
   const handleExportCSV = () => {
@@ -375,8 +446,8 @@ export const InvoicesManagementView: React.FC<InvoicesManagementViewProps> = ({
           </div>
           <div className="text-xl font-bold text-amber-700">{formatHTG(totalPendingTTC)}</div>
           <div className="mt-1 flex items-center justify-between text-xs text-slate-500">
-            <span>Créances à percevoir</span>
-            <span>{sales.filter((s) => s.status === 'pending').length} en attente</span>
+            <span>Solde dû clients</span>
+            <span>{partialCount} partielle(s) · {sales.filter((s) => getSaleDisplayStatus(s) === 'pending').length} en attente</span>
           </div>
         </div>
 
@@ -431,7 +502,8 @@ export const InvoicesManagementView: React.FC<InvoicesManagementViewProps> = ({
               className="px-3 py-2 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-600"
             >
               <option value="all">Tous les Statuts</option>
-              <option value="completed">Payée (Encaissée)</option>
+              <option value="completed">Payée (Soldée)</option>
+              <option value="partial">Partielle (Acompte)</option>
               <option value="pending">En attente (Non échue)</option>
               <option value="overdue">En retard (Échue)</option>
               <option value="cancelled">Annulée</option>
@@ -548,9 +620,13 @@ export const InvoicesManagementView: React.FC<InvoicesManagementViewProps> = ({
                 paginatedInvoices.map((sale) => {
                   const overdue = isInvoiceOverdue(sale);
                   const dueDate = getDueDate(sale);
-                  const isCompleted = sale.status === 'completed';
-                  const isCancelled = sale.status === 'cancelled';
+                  const summary = getSalePaymentSummary(sale);
+                  const displayStatus = getSaleDisplayStatus(sale);
+                  const isCompleted = displayStatus === 'completed';
+                  const isPartial = displayStatus === 'partial';
+                  const isCancelled = displayStatus === 'cancelled';
                   const eqUsd = exchangeRates.usdToHtgReference > 0 ? sale.totalTTC / exchangeRates.usdToHtgReference : 0;
+                  const waUrl = buildSaleWhatsAppUrl(sale, settings, findCustomerPhone(sale), buildShareableSaleReceiptUrl(sale, settings));
 
                   return (
                     <tr
@@ -624,12 +700,19 @@ export const InvoicesManagementView: React.FC<InvoicesManagementViewProps> = ({
                         {formatHTG(sale.totalHT)}
                       </td>
 
-                      {/* Montant TTC */}
+                      {/* Montant TTC + Payé / Solde */}
                       <td className="py-3 px-4 text-right whitespace-nowrap">
                         <div className="font-bold text-slate-900">{formatHTG(sale.totalTTC)}</div>
-                        <div className="text-[10px] text-slate-400 font-mono">
-                          {formatUSD(eqUsd)}
-                        </div>
+                        {(isPartial || summary.remainingBalance > 0) && !isCancelled ? (
+                          <div className="text-[10px] space-y-0.5 mt-0.5">
+                            <div className="text-emerald-700 font-semibold">Payé : {formatHTG(summary.paidAmount)}</div>
+                            <div className="text-rose-700 font-bold">Solde : {formatHTG(summary.remainingBalance)}</div>
+                          </div>
+                        ) : (
+                          <div className="text-[10px] text-slate-400 font-mono">
+                            {formatUSD(eqUsd)}
+                          </div>
+                        )}
                       </td>
 
                       {/* Status */}
@@ -640,7 +723,13 @@ export const InvoicesManagementView: React.FC<InvoicesManagementViewProps> = ({
                             Payée
                           </span>
                         )}
-                        {sale.status === 'pending' && !overdue && (
+                        {isPartial && !overdue && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold bg-blue-50 text-blue-700 border border-blue-200">
+                            <Wallet className="w-3 h-3" />
+                            Partielle
+                          </span>
+                        )}
+                        {displayStatus === 'pending' && !overdue && (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold bg-amber-50 text-amber-700 border border-amber-200">
                             <Clock className="w-3 h-3" />
                             En attente
@@ -666,7 +755,7 @@ export const InvoicesManagementView: React.FC<InvoicesManagementViewProps> = ({
                           <button
                             type="button"
                             onClick={() => downloadInvoicePDF(sale, settings, 'a4')}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded border border-blue-200 transition-colors shadow-2xs"
+                            className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded border border-blue-200 transition-colors shadow-2xs cursor-pointer"
                             title="Télécharger directement la Facture en format PDF"
                           >
                             <Download className="w-3.5 h-3.5 text-blue-600" />
@@ -675,8 +764,27 @@ export const InvoicesManagementView: React.FC<InvoicesManagementViewProps> = ({
 
                           <button
                             type="button"
+                            onClick={() => handleCopyInvoiceLink(sale)}
+                            className="p-1.5 text-blue-700 hover:bg-blue-50 rounded border border-transparent hover:border-blue-200 transition-colors cursor-pointer"
+                            title="Copier le lien client partageable"
+                          >
+                            <Link2 className="w-3.5 h-3.5" />
+                          </button>
+
+                          <a
+                            href={waUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="p-1.5 text-emerald-700 hover:bg-emerald-50 rounded border border-transparent hover:border-emerald-200 transition-colors"
+                            title="Envoyer via WhatsApp"
+                          >
+                            <Share2 className="w-3.5 h-3.5" />
+                          </a>
+
+                          <button
+                            type="button"
                             onClick={() => onPrintSale ? onPrintSale(sale) : setSelectedInvoice(sale)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 hover:text-slate-900 rounded border border-slate-300 transition-colors shadow-2xs"
+                            className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 hover:text-slate-900 rounded border border-slate-300 transition-colors shadow-2xs cursor-pointer"
                             title="Imprimer ou visualiser la Facture / Reçu"
                           >
                             <Printer className="w-3.5 h-3.5 text-amber-600" />
@@ -686,17 +794,28 @@ export const InvoicesManagementView: React.FC<InvoicesManagementViewProps> = ({
                           <button
                             type="button"
                             onClick={() => setSelectedInvoice(sale)}
-                            className="p-1.5 text-slate-600 hover:text-amber-700 hover:bg-white rounded border border-transparent hover:border-slate-200 transition-colors"
+                            className="p-1.5 text-slate-600 hover:text-amber-700 hover:bg-white rounded border border-transparent hover:border-slate-200 transition-colors cursor-pointer"
                             title="Consulter et Imprimer la Facture"
                           >
                             <Eye className="w-3.5 h-3.5" />
                           </button>
 
-                          {sale.status === 'pending' && (
+                          {(displayStatus === 'pending' || displayStatus === 'partial') && onRecordSalePayment && (
+                            <button
+                              type="button"
+                              onClick={() => openPaymentModal(sale)}
+                              className="px-2 py-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded border border-emerald-200 transition-colors cursor-pointer"
+                              title="Enregistrer un acompte ou solder la facture"
+                            >
+                              Encaisser / Acompte
+                            </button>
+                          )}
+
+                          {displayStatus === 'pending' && !onRecordSalePayment && (
                             <button
                               type="button"
                               onClick={() => handleSetStatus(sale.id, 'completed')}
-                              className="px-2 py-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded border border-emerald-200 transition-colors"
+                              className="px-2 py-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded border border-emerald-200 transition-colors cursor-pointer"
                               title="Encaisser et marquer payée"
                             >
                               Encaisser
@@ -707,7 +826,7 @@ export const InvoicesManagementView: React.FC<InvoicesManagementViewProps> = ({
                             <button
                               type="button"
                               onClick={() => handleSetStatus(sale.id, 'pending')}
-                              className="px-1.5 py-1 text-[10px] text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded transition-colors"
+                              className="px-1.5 py-1 text-[10px] text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded transition-colors cursor-pointer"
                               title="Remettre en attente"
                             >
                               En attente
@@ -1063,6 +1182,127 @@ export const InvoicesManagementView: React.FC<InvoicesManagementViewProps> = ({
         }}
         onCancel={() => setInvoiceToCancel(null)}
       />
+
+      {/* Modal: Encaisser un acompte ou solder une facture */}
+      {paymentModalSale && (() => {
+        const summary = getSalePaymentSummary(paymentModalSale);
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="bg-white rounded-xl border border-slate-200 shadow-2xl max-w-md w-full p-6 space-y-4">
+              <div className="flex items-start justify-between border-b border-slate-200 pb-3">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    Encaisser un Paiement / Acompte
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    {paymentModalSale.invoiceNumber} — {paymentModalSale.customerName}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPaymentModalSale(null)}
+                  className="p-1 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 text-xs">
+                <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+                  <span className="text-slate-500 block">Total TTC</span>
+                  <strong className="text-slate-900">{formatHTG(paymentModalSale.totalTTC)}</strong>
+                </div>
+                <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200">
+                  <span className="text-emerald-700 block">Déjà payé</span>
+                  <strong className="text-emerald-800">{formatHTG(summary.paidAmount)}</strong>
+                </div>
+                <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200">
+                  <span className="text-rose-700 block">Solde dû</span>
+                  <strong className="text-rose-800">{formatHTG(summary.remainingBalance)}</strong>
+                </div>
+              </div>
+
+              <form onSubmit={handleConfirmPayment} className="space-y-3 text-xs">
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="font-semibold text-slate-700">Montant reçu (HTG)</label>
+                    <button
+                      type="button"
+                      onClick={() => setPaymentAmountInput(String(Math.round(summary.remainingBalance * 100) / 100))}
+                      className="text-blue-700 hover:underline font-semibold cursor-pointer"
+                    >
+                      Solder le solde ({formatHTG(summary.remainingBalance)})
+                    </button>
+                  </div>
+                  <input
+                    type="number"
+                    min="0.01"
+                    max={Math.max(0.01, summary.remainingBalance)}
+                    step="0.01"
+                    required
+                    value={paymentAmountInput}
+                    onChange={(e) => setPaymentAmountInput(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white text-slate-900 focus:outline-none focus:border-slate-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">Mode de paiement</label>
+                  <select
+                    value={paymentMethodInput}
+                    onChange={(e) => setPaymentMethodInput(e.target.value as Sale['paymentMethod'])}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white text-slate-900"
+                  >
+                    <option value="especes">Espèces (Cash)</option>
+                    <option value="virement">Virement bancaire</option>
+                    <option value="carte">Carte bancaire</option>
+                    <option value="traite">Traite / Chèque</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">Note / Référence (optionnel)</label>
+                  <input
+                    type="text"
+                    placeholder="Ex: Reçu virement, acompte livraison..."
+                    value={paymentNoteInput}
+                    onChange={(e) => setPaymentNoteInput(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white text-slate-900"
+                  />
+                </div>
+
+                {paymentModalSale.payments && paymentModalSale.payments.length > 0 && (
+                  <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 max-h-28 overflow-y-auto space-y-1">
+                    <div className="font-semibold text-slate-700">Paiements précédents :</div>
+                    {paymentModalSale.payments.map((p) => (
+                      <div key={p.id} className="flex justify-between text-slate-600">
+                        <span>{new Date(p.date).toLocaleDateString('fr-FR')} ({p.method})</span>
+                        <strong className="text-emerald-700">{formatHTG(p.amount)}</strong>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={() => setPaymentModalSale(null)}
+                    className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg font-medium cursor-pointer"
+                  >
+                    Annuler
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg font-semibold cursor-pointer"
+                  >
+                    Enregistrer le paiement
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

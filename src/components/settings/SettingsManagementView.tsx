@@ -23,6 +23,7 @@ import {
   Upload,
   Trash2,
   Eye,
+  HardDrive,
 } from 'lucide-react';
 import { formatHTG } from '../../utils/formatters';
 import { MobileDeploymentGuideModal } from '../mobile/MobileDeploymentGuideModal';
@@ -35,6 +36,7 @@ interface SettingsManagementViewProps {
   onResetAllData: () => void;
   onOpenMobileGuide?: () => void;
   onOpenCloudSync?: () => void;
+  onOpenGoogleDrive?: () => void;
 }
 
 export const SettingsManagementView: React.FC<SettingsManagementViewProps> = ({
@@ -44,6 +46,7 @@ export const SettingsManagementView: React.FC<SettingsManagementViewProps> = ({
   onResetAllData,
   onOpenMobileGuide,
   onOpenCloudSync,
+  onOpenGoogleDrive,
 }) => {
   const [formData, setFormData] = useState<AppSettings>(settings);
   const [isDirty, setIsDirty] = useState(false);
@@ -788,6 +791,36 @@ export const SettingsManagementView: React.FC<SettingsManagementViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Google Drive Backup & Files Section */}
+      {onOpenGoogleDrive && (
+        <div className="p-5 rounded-xl border border-amber-200 bg-gradient-to-br from-amber-50/70 via-white to-white space-y-3 shadow-xs">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <span className="p-2.5 bg-amber-600 text-white rounded-xl shadow-xs">
+                <HardDrive className="w-5 h-5" />
+              </span>
+              <div>
+                <h4 className="text-sm font-bold text-slate-900">
+                  Sauvegardes &amp; Exports Google Drive
+                </h4>
+                <p className="text-xs text-slate-600 mt-1 max-w-2xl leading-relaxed">
+                  Connectez votre compte Google Drive pour archiver vos données JSON, exporter vos stocks, ventes et opérations de change en CSV, et restaurer vos sauvegardes en toute sécurité.
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={onOpenGoogleDrive}
+              className="px-4 py-2.5 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 rounded-xl transition-all shadow-xs flex items-center justify-center gap-2 shrink-0 cursor-pointer"
+            >
+              <HardDrive className="w-4 h-4 text-amber-400" />
+              <span>Ouvrir Google Drive</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Reset & Maintenance Section */}
       <div className="p-5 rounded-xl border border-red-200 bg-red-50/40 space-y-3">

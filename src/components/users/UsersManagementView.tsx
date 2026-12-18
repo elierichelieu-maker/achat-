@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { Seller, Sale, isUserAdmin } from '../../types';
+import { Seller, Sale, UserRoleRecord, isUserAdmin } from '../../types';
 import {
   Users,
   UserPlus,
@@ -21,8 +21,6 @@ import {
   Check,
   Lock,
   KeyRound,
-  Eye,
-  EyeOff,
   UserCheck,
   Sparkles,
   Crown,
@@ -37,6 +35,9 @@ import { ConfirmDialog } from '../common/ConfirmDialog';
 interface UsersManagementViewProps {
   sellers: Seller[];
   sales: Sale[];
+  userRoles?: UserRoleRecord[];
+  authUid?: string;
+  onUpdateUserRole?: (uid: string, role: 'admin' | 'seller') => void;
   onAddSeller: (seller: Omit<Seller, 'id'>) => void;
   onUpdateSeller: (seller: Seller) => void;
   onDeleteSeller: (sellerId: string) => void;
@@ -50,6 +51,9 @@ interface UsersManagementViewProps {
 export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
   sellers,
   sales,
+  userRoles = [],
+  authUid,
+  onUpdateUserRole,
   onAddSeller,
   onUpdateSeller,
   onDeleteSeller,
@@ -57,15 +61,12 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
   currentUser,
   onSelectCurrentUser,
   onOpenLoginModal,
+  isAdmin = false,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [roleFilter, setRoleFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'Actif' | 'Inactif'>('all');
   const [activeTab, setActiveTab] = useState<'users' | 'roles'>('users');
-
-  // Password visibility toggles
-  const [showAddPassword, setShowAddPassword] = useState(false);
-  const [showEditPassword, setShowEditPassword] = useState(false);
 
   // Modals
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -75,7 +76,7 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
   const [editFormErrors, setEditFormErrors] = useState<Record<string, string>>({});
   const [notification, setNotification] = useState<{ message: string; type: 'success' | 'info' | 'error' } | null>(null);
 
-  // New User Form State
+  // New User Form State (authentification gérée exclusivement par Google)
   const [newUserData, setNewUserData] = useState<Omit<Seller, 'id'>>({
     name: '',
     role: 'Commercial Terrain CHR',
@@ -85,7 +86,6 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
     targetMonthlyRevenue: 35000,
     commissionRate: 0.05,
     status: 'Actif',
-    password: 'opti2026',
   });
 
   const showToast = (message: string, type: 'success' | 'info' | 'error' = 'success') => {
@@ -205,7 +205,6 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
       targetMonthlyRevenue: 35000,
       commissionRate: 0.05,
       status: 'Actif',
-      password: 'opti2026',
     });
   };
 
@@ -390,13 +389,13 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
           </div>
           <div>
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="font-bold text-sm text-white">Espace Utilisateur & Connexion Sécurisée</span>
+              <span className="font-bold text-sm text-white">Accès Sécurisé par Compte Google</span>
               <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                Email ou Numéro de téléphone + Mot de passe
+                Authentification vérifiée (Admin / Vendeur)
               </span>
             </div>
             <p className="text-xs text-slate-300 mt-1 max-w-2xl leading-relaxed">
-              Chaque commercial ou membre de l'équipe peut se connecter indifféremment avec son <strong>adresse email</strong> ou son <strong>numéro de téléphone mobile</strong> avec son mot de passe pour suivre ses ventes, quotas et commissions.
+              Les connexions utilisent exclusivement Google Sign-In sans mot de passe stocké localement. Gérez les rôles <strong>Administrateur</strong> et <strong>Vendeur</strong> dans l&apos;onglet <strong>Rôles &amp; Permissions</strong>.
             </p>
           </div>
         </div>
@@ -826,6 +825,114 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
               </div>
             </div>
           </div>
+
+          {isAdmin && (
+            <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-2xs space-y-3">
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Comptes Google Connectés &amp; Attribution des Rôles
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Contrôlez qui dispose des droits Administrateur ou Vendeur dans OptiVente Pro
+                  </p>
+                </div>
+                <span className="text-xs text-slate-500 font-semibold">
+                  {userRoles.length} compte(s) enregistré(s)
+                </span>
+              </div>
+
+              <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                    <tr>
+                      <th className="py-2.5 px-3">Nom</th>
+                      <th className="py-2.5 px-3">Email Google</th>
+                      <th className="py-2.5 px-3">Rôle actuel</th>
+                      <th className="py-2.5 px-3 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {userRoles.length === 0 ? (
+                      <tr>
+                        <td colSpan={4} className="py-6 text-center text-slate-400">
+                          Aucun compte Google enregistré pour le moment.
+                        </td>
+                      </tr>
+                    ) : (
+                      userRoles.map((rec) => {
+                        const isSelf = authUid === rec.uid;
+                        const isRoot = rec.email.toLowerCase() === 'elierichelieu@gmail.com';
+                        return (
+                          <tr key={rec.uid} className="hover:bg-slate-50/70">
+                            <td className="py-2.5 px-3 font-semibold text-slate-900">
+                              {rec.displayName || 'Utilisateur'}
+                              {isSelf && (
+                                <span className="ml-2 text-[10px] font-bold text-blue-700 bg-blue-50 border border-blue-200 px-1.5 py-0.5 rounded">
+                                  Vous
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 text-slate-700">{rec.email}</td>
+                            <td className="py-2.5 px-3">
+                              <span
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-bold border ${
+                                  rec.role === 'admin'
+                                    ? 'bg-amber-50 text-amber-800 border-amber-300'
+                                    : 'bg-slate-100 text-slate-700 border-slate-200'
+                                }`}
+                              >
+                                {rec.role === 'admin' ? (
+                                  <>
+                                    <Crown className="w-3 h-3 text-amber-600" />
+                                    <span>Admin</span>
+                                  </>
+                                ) : (
+                                  <span>Vendeur</span>
+                                )}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 text-right">
+                              {isRoot ? (
+                                <span className="text-[11px] text-amber-800 font-semibold">
+                                  Admin principal
+                                </span>
+                              ) : onUpdateUserRole ? (
+                                <div className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onUpdateUserRole(rec.uid, 'admin');
+                                      showToast(`${rec.email} est maintenant Admin.`);
+                                    }}
+                                    disabled={rec.role === 'admin'}
+                                    className="px-2.5 py-1 text-[11px] font-semibold rounded border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 disabled:opacity-40 cursor-pointer"
+                                  >
+                                    Admin
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onUpdateUserRole(rec.uid, 'seller');
+                                      showToast(`${rec.email} est maintenant Vendeur.`);
+                                    }}
+                                    disabled={rec.role === 'seller' || isSelf}
+                                    className="px-2.5 py-1 text-[11px] font-semibold rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                                  >
+                                    Vendeur
+                                  </button>
+                                </div>
+                              ) : null}
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -968,49 +1075,11 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
                 </div>
               </div>
 
-              {/* Password for user login */}
-              <div className="bg-amber-50/70 border border-amber-200/80 rounded-xl p-3">
-                <div className="flex items-center justify-between mb-1.5">
-                  <label className="block text-xs font-bold text-amber-950 flex items-center gap-1.5">
-                    <Lock className="w-3.5 h-3.5 text-amber-700" />
-                    <span>Mot de passe de connexion</span>
-                  </label>
-                  <span className="text-[10px] text-amber-700">Pour connexion Email ou Téléphone</span>
-                </div>
-                <div className="relative">
-                  <input
-                    type={showAddPassword ? 'text' : 'password'}
-                    value={newUserData.password || ''}
-                    onChange={(e) => setNewUserData({ ...newUserData, password: e.target.value })}
-                    placeholder="opti2026 (par défaut)"
-                    className="w-full pl-3 pr-24 py-1.5 text-xs bg-white border border-amber-300 rounded-lg font-mono focus:outline-none focus:ring-1 focus:ring-amber-500"
-                  />
-                  <div className="absolute right-1 top-1 flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setNewUserData({
-                          ...newUserData,
-                          password: `opti${Math.floor(1000 + Math.random() * 9000)}`,
-                        })
-                      }
-                      className="px-2 py-0.5 text-[10px] font-semibold bg-amber-100 hover:bg-amber-200 rounded text-amber-900 cursor-pointer"
-                    >
-                      Générer
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowAddPassword(!showAddPassword)}
-                      className="p-1 text-slate-400 hover:text-slate-700"
-                      tabIndex={-1}
-                    >
-                      {showAddPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                    </button>
-                  </div>
-                </div>
-                <p className="text-[10px] text-slate-500 mt-1">
-                  Ce mot de passe permettra à l'utilisateur de se connecter à son espace avec son email OU son numéro de téléphone.
-                </p>
+              <div className="bg-blue-50/70 border border-blue-200 rounded-xl p-3 text-xs text-blue-900 flex items-start gap-2">
+                <Lock className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" />
+                <span>
+                  L&apos;authentification est gérée exclusivement par <strong>Google Sign-In</strong>. Aucun mot de passe local n&apos;est requis ni stocké.
+                </span>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -1200,49 +1269,11 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
                 </div>
               </div>
 
-              {/* Password for user login */}
-              <div className="bg-amber-50/70 border border-amber-200/80 rounded-xl p-3">
-                <div className="flex items-center justify-between mb-1.5">
-                  <label className="block text-xs font-bold text-amber-950 flex items-center gap-1.5">
-                    <Lock className="w-3.5 h-3.5 text-amber-700" />
-                    <span>Mot de passe de connexion</span>
-                  </label>
-                  <span className="text-[10px] text-amber-700">Email ou Numéro de téléphone</span>
-                </div>
-                <div className="relative">
-                  <input
-                    type={showEditPassword ? 'text' : 'password'}
-                    value={editingUser.password || ''}
-                    onChange={(e) => setEditingUser({ ...editingUser, password: e.target.value })}
-                    placeholder="Entrez un mot de passe (défaut: opti2026)"
-                    className="w-full pl-3 pr-24 py-1.5 text-xs bg-white border border-amber-300 rounded-lg font-mono focus:outline-none focus:ring-1 focus:ring-amber-500"
-                  />
-                  <div className="absolute right-1 top-1 flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setEditingUser({
-                          ...editingUser,
-                          password: `opti${Math.floor(1000 + Math.random() * 9000)}`,
-                        })
-                      }
-                      className="px-2 py-0.5 text-[10px] font-semibold bg-amber-100 hover:bg-amber-200 rounded text-amber-900 cursor-pointer"
-                    >
-                      Générer
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowEditPassword(!showEditPassword)}
-                      className="p-1 text-slate-400 hover:text-slate-700"
-                      tabIndex={-1}
-                    >
-                      {showEditPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                    </button>
-                  </div>
-                </div>
-                <p className="text-[10px] text-slate-500 mt-1">
-                  Ce mot de passe permet à ce collaborateur de se connecter avec son email ou son numéro de téléphone.
-                </p>
+              <div className="bg-blue-50/70 border border-blue-200 rounded-xl p-3 text-xs text-blue-900 flex items-start gap-2">
+                <Lock className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" />
+                <span>
+                  L&apos;authentification est gérée exclusivement par <strong>Google Sign-In</strong>. Pour modifier les privilèges d&apos;un compte Google, utilisez l&apos;onglet <strong>Rôles &amp; Permissions</strong>.
+                </span>
               </div>
 
               <div className="grid grid-cols-2 gap-3">

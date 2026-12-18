@@ -56,10 +56,9 @@ export const ShareAppModal: React.FC<ShareAppModalProps> = ({
     }
   };
 
-  const handleWhatsApp = (url: string) => {
-    const text = `Voici le SEUL et UNIQUE lien officiel d'accès à l'application DistriBoissons Pro (Distribution Boissons & Vins) :\n${url}\n\n⚠️ Tous les anciens liens sont inactifs. Utilisez uniquement ce lien officiel pour travailler sur la base de données synchronisée.`;
-    window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank');
-  };
+  const whatsappShareUrl = `https://wa.me/?text=${encodeURIComponent(
+    `Voici le SEUL et UNIQUE lien officiel d'accès à l'application DistriBoissons Pro (Distribution Boissons & Vins) :\n${OFFICIAL_APP_URL}\n\n⚠️ Tous les anciens liens sont inactifs. Utilisez uniquement ce lien officiel pour travailler sur la base de données synchronisée.`
+  )}`;
 
   return (
     <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 z-50 animate-in fade-in duration-150">
@@ -140,14 +139,15 @@ export const ShareAppModal: React.FC<ShareAppModalProps> = ({
                 <Share2 className="w-3.5 h-3.5" />
                 <span>{sharedNative ? 'Partagé !' : 'Partager sur mobile'}</span>
               </button>
-              <button
-                type="button"
-                onClick={() => handleWhatsApp(OFFICIAL_APP_URL)}
+              <a
+                href={whatsappShareUrl}
+                target="_blank"
+                rel="noopener noreferrer"
                 className="inline-flex items-center gap-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 px-3 py-1.5 rounded-lg cursor-pointer transition shadow-2xs"
               >
                 <Send className="w-3.5 h-3.5" />
                 <span>Envoyer sur WhatsApp</span>
-              </button>
+              </a>
               <a
                 href={OFFICIAL_APP_URL}
                 target="_blank"

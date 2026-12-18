@@ -13,6 +13,9 @@ import {
   subscribeToSettings,
   subscribeToExchangeRates,
   subscribeToExchangeTransactions,
+  subscribeToConsignmentReturns,
+  subscribeToCashCloseouts,
+  subscribeToPurchaseOrders,
   syncSaveProduct,
   syncDeleteProduct,
   syncSaveSeller,
@@ -25,6 +28,10 @@ import {
   syncSaveExchangeRates,
   syncSaveExchangeTransaction,
   syncDeleteExchangeTransaction,
+  syncSaveConsignmentReturn,
+  syncSaveCashCloseout,
+  syncSavePurchaseOrder,
+  syncDeletePurchaseOrder,
   syncResetAllDataToDefault,
   pingCloudConnection,
   fetchCloudStats,
@@ -50,6 +57,8 @@ export const customersService = {
   subscribe: subscribeToCustomers,
   save: syncSaveCustomer,
   remove: syncDeleteCustomer,
+  subscribeConsignmentReturns: subscribeToConsignmentReturns,
+  saveConsignmentReturn: syncSaveConsignmentReturn,
 };
 
 // Service Ventes & Mouvements de stock
@@ -58,6 +67,19 @@ export const salesService = {
   subscribeMovements: subscribeToMovements,
   saveSale: syncSaveSale,
   saveMovement: syncSaveMovement,
+};
+
+// Service Bons de Commande Fournisseurs
+export const purchaseOrdersService = {
+  subscribe: subscribeToPurchaseOrders,
+  save: syncSavePurchaseOrder,
+  remove: syncDeletePurchaseOrder,
+};
+
+// Service Clôture de Caisse Journalière
+export const cashCloseoutsService = {
+  subscribe: subscribeToCashCloseouts,
+  save: syncSaveCashCloseout,
 };
 
 // Service Paramètres & Change de devises

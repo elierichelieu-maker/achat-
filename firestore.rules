@@ -2,66 +2,185 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Default deny all
-    match /{document=**} {
-      allow read, write: if false;
+    // Helpers d'authentification et de rôle (RBAC)
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
     }
 
-    // Helper functions
+    function isRootAdmin() {
+      return isSignedIn()
+        && request.auth.token.email != null
+        && request.auth.token.email.lower() == 'elierichelieu@gmail.com';
+    }
+
+    function isAdmin() {
+      return isRootAdmin() || (
+        isSignedIn()
+        && exists(/databases/$(database)/documents/user_roles/$(request.auth.uid))
+        && get(/databases/$(database)/documents/user_roles/$(request.auth.uid)).data.role == 'admin'
+      );
+    }
+
     function isValidId(id) {
-      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
     }
 
-    // Products collection (Catalogue boissons & stocks)
+    function isFiniteNumber(val) {
+      return val is number;
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    // Rôles utilisateurs (Google Sign-In RBAC)
+    match /user_roles/{uid} {
+      allow get: if isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+
+      // Auto-inscription limitée exclusivement au rôle 'seller' (sauf administrateur initial vérifié)
+      allow create: if isValidId(uid) && isSignedIn() && request.auth.uid == uid
+        && request.resource.data.uid == uid
+        && request.resource.data.keys().hasAll(['uid', 'email', 'role'])
+        && request.resource.data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'sellerId', 'photoURL', 'updatedAt'])
+        && (
+          request.resource.data.role == 'seller'
+          || (request.resource.data.role == 'admin' && isRootAdmin())
+        );
+
+      allow update: if isValidId(uid) && (
+        isAdmin()
+        || (
+          isSignedIn()
+          && request.auth.uid == uid
+          && request.resource.data.role == resource.data.role
+          && request.resource.data.uid == resource.data.uid
+          && request.resource.data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'sellerId', 'photoURL', 'updatedAt'])
+        )
+      );
+
+      allow delete: if isAdmin() && uid != request.auth.uid;
+    }
+
+    // Produits & Stocks
     match /products/{productId} {
-      allow read: if true;
-      allow write: if isValidId(productId);
+      allow get, list: if isSignedIn();
+      allow create, update: if isValidId(productId) && isSignedIn()
+        && request.resource.data.id is string
+        && request.resource.data.name is string && request.resource.data.name.size() <= 200
+        && isFiniteNumber(request.resource.data.stock) && request.resource.data.stock >= 0
+        && isFiniteNumber(request.resource.data.salePrice) && request.resource.data.salePrice >= 0;
+      allow delete: if isAdmin();
     }
 
-    // Sellers collection (Commerciaux)
+    // Équipe / Commerciaux
     match /sellers/{sellerId} {
-      allow read: if true;
-      allow write: if isValidId(sellerId);
+      allow get, list: if isSignedIn();
+      allow create: if isValidId(sellerId) && isAdmin()
+        && request.resource.data.name is string && request.resource.data.name.size() <= 160;
+      allow update: if isValidId(sellerId) && isSignedIn()
+        && request.resource.data.name is string && request.resource.data.name.size() <= 160
+        && (isAdmin() || !('isAdmin' in request.resource.data) || request.resource.data.isAdmin == resource.data.isAdmin);
+      allow delete: if isAdmin();
     }
 
-    // Customers collection (Clients CHR)
+    // Clients CHR & Consignes
     match /customers/{customerId} {
-      allow read: if true;
-      allow write: if isValidId(customerId);
+      allow get, list: if isSignedIn();
+      allow create, update: if isValidId(customerId) && isSignedIn()
+        && request.resource.data.name is string && request.resource.data.name.size() <= 160
+        && request.resource.data.company is string && request.resource.data.company.size() <= 200
+        && isOptionalString(request.resource.data, 'notes', 2000);
+      allow delete: if isAdmin();
     }
 
-    // Sales collection (Ventes & Factures)
+    // Ventes, Factures & Paiements partiels
     match /sales/{saleId} {
-      allow read: if true;
-      allow write: if isValidId(saleId);
+      allow get, list: if isSignedIn();
+      allow create, update: if isValidId(saleId) && isSignedIn()
+        && request.resource.data.invoiceNumber is string && request.resource.data.invoiceNumber.size() <= 80
+        && request.resource.data.customerName is string && request.resource.data.customerName.size() <= 160
+        && isFiniteNumber(request.resource.data.totalTTC) && request.resource.data.totalTTC >= 0
+        && request.resource.data.status in ['completed', 'pending', 'cancelled'];
+      allow delete: if isAdmin();
     }
 
-    // Movements collection (Mouvements de stock)
+    // Journal des mouvements de stock
     match /movements/{movementId} {
-      allow read: if true;
-      allow write: if isValidId(movementId);
+      allow get, list: if isSignedIn();
+      allow create: if isValidId(movementId) && isSignedIn()
+        && request.resource.data.productId is string
+        && isFiniteNumber(request.resource.data.quantity) && request.resource.data.quantity >= 0
+        && request.resource.data.type in ['in', 'out', 'adjustment'];
+      allow update, delete: if isAdmin();
     }
 
-    // Settings collection (Paramètres généraux)
+    // Paramètres globaux
     match /settings/{settingId} {
-      allow read: if true;
-      allow write: if isValidId(settingId);
+      allow get, list: if isSignedIn();
+      allow create: if isValidId(settingId) && isAdmin()
+        && request.resource.data.companyName is string && request.resource.data.companyName.size() <= 200;
+      allow update: if isValidId(settingId) && isSignedIn()
+        && request.resource.data.companyName is string && request.resource.data.companyName.size() <= 200
+        && (isAdmin() || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastMonthlyDriveExport', 'autoExportMonthlyReports', 'updatedAt']));
+      allow delete: if isAdmin();
     }
 
-    // Exchange rates collection
+    // Taux de change
     match /exchange_rates/{rateId} {
-      allow read: if true;
-      allow write: if isValidId(rateId);
+      allow get, list: if isSignedIn();
+      allow create, update: if isValidId(rateId) && isAdmin()
+        && isFiniteNumber(request.resource.data.usdToHtgBuy) && request.resource.data.usdToHtgBuy > 0
+        && isFiniteNumber(request.resource.data.usdToHtgSell) && request.resource.data.usdToHtgSell > 0;
+      allow delete: if isAdmin();
     }
 
-    // Exchange transactions collection
-    match /exchange_transactions/{transactionId} {
-      allow read: if true;
-      allow write: if isValidId(transactionId);
+    // Transactions bureau de change
+    match /exchange_transactions/{txId} {
+      allow get, list: if isSignedIn();
+      allow create, update: if isValidId(txId) && isSignedIn()
+        && isFiniteNumber(request.resource.data.amountFrom) && request.resource.data.amountFrom > 0
+        && isFiniteNumber(request.resource.data.amountTo) && request.resource.data.amountTo > 0
+        && isOptionalString(request.resource.data, 'notes', 1000);
+      allow delete: if isAdmin();
     }
-    // Test collection for connection health checks
+
+    // Retours de consignes (fûts & casiers)
+    match /consignment_returns/{returnId} {
+      allow get, list: if isSignedIn();
+      allow create: if isValidId(returnId) && isSignedIn()
+        && request.resource.data.customerId is string
+        && isFiniteNumber(request.resource.data.kegsReturned) && request.resource.data.kegsReturned >= 0
+        && isFiniteNumber(request.resource.data.cratesReturned) && request.resource.data.cratesReturned >= 0
+        && isFiniteNumber(request.resource.data.refundAmount) && request.resource.data.refundAmount >= 0;
+      allow update, delete: if isAdmin();
+    }
+
+    // Clôtures journalières de caisse (ventes & change)
+    match /cash_closeouts/{closeoutId} {
+      allow get, list: if isSignedIn();
+      allow create: if isValidId(closeoutId) && isSignedIn()
+        && request.resource.data.date is string
+        && isFiniteNumber(request.resource.data.expectedCashHTG)
+        && isFiniteNumber(request.resource.data.countedCashHTG)
+        && request.resource.data.status == 'closed';
+      allow update, delete: if isAdmin();
+    }
+
+    // Bons de commande fournisseurs
+    match /purchase_orders/{orderId} {
+      allow get, list: if isSignedIn();
+      allow create, update: if isValidId(orderId) && isSignedIn()
+        && request.resource.data.orderNumber is string && request.resource.data.orderNumber.size() <= 80
+        && request.resource.data.supplierName is string && request.resource.data.supplierName.size() <= 200
+        && request.resource.data.status in ['draft', 'ordered', 'received', 'cancelled']
+        && isFiniteNumber(request.resource.data.totalCost) && request.resource.data.totalCost >= 0;
+      allow delete: if isAdmin();
+    }
+
+    // Ping / test de connectivité
     match /test/{testId} {
-      allow read, write: if true;
+      allow get, write: if isSignedIn();
     }
   }
 }

@@ -20,6 +20,7 @@ import {
   X,
   Ban,
   AlertTriangle,
+  HardDrive,
 } from 'lucide-react';
 import { firebaseConfig, hasNetlifyEnvOverride } from '../../firebase';
 import {
@@ -37,6 +38,7 @@ interface CloudSyncCenterModalProps {
   fullData: FullAppDataPayload;
   lastSyncTime?: string;
   isCloudConnected: boolean;
+  onOpenGoogleDrive?: () => void;
 }
 
 export function CloudSyncCenterModal({
@@ -45,6 +47,7 @@ export function CloudSyncCenterModal({
   fullData,
   lastSyncTime,
   isCloudConnected,
+  onOpenGoogleDrive,
 }: CloudSyncCenterModalProps) {
   const [activeTab, setActiveTab] = useState<'status' | 'deployment' | 'env'>('status');
   const [isSyncing, setIsSyncing] = useState(false);
@@ -604,18 +607,30 @@ export function CloudSyncCenterModal({
         </div>
 
         {/* Modal Footer */}
-        <div className="p-4 bg-slate-50 border-t border-slate-200 flex items-center justify-between">
+        <div className="p-4 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
           <div className="text-[11px] text-slate-500 flex items-center gap-1.5">
             <ShieldCheck className="w-4 h-4 text-emerald-600" />
             <span>Firestore multi-appareils &amp; Netlify</span>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-xl transition cursor-pointer"
-          >
-            Fermer
-          </button>
+          <div className="flex items-center gap-2">
+            {onOpenGoogleDrive && (
+              <button
+                type="button"
+                onClick={onOpenGoogleDrive}
+                className="px-3.5 py-2 bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-xs font-semibold rounded-xl transition flex items-center gap-1.5 cursor-pointer"
+              >
+                <HardDrive className="w-3.5 h-3.5 text-amber-600" />
+                <span>Sauvegarder sur Google Drive</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-xl transition cursor-pointer"
+            >
+              Fermer
+            </button>
+          </div>
         </div>
       </div>
     </div>

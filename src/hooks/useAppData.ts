@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
+import { User } from 'firebase/auth';
 import {
   Product,
   Seller,
@@ -8,6 +9,12 @@ import {
   AppSettings,
   ExchangeRateConfig,
   ExchangeTransaction,
+  ConsignmentReturn,
+  CashCloseout,
+  PurchaseOrder,
+  UserRoleRecord,
+  PaymentRecord,
+  getSalePaymentSummary,
 } from '../types';
 import {
   INITIAL_PRODUCTS,
@@ -25,8 +32,15 @@ import {
   customersService,
   salesService,
   settingsService,
+  purchaseOrdersService,
+  cashCloseoutsService,
   cloudService,
 } from '../services/dataService';
+import {
+  subscribeToAppAuth,
+  subscribeToAllUserRoles,
+  updateUserRoleRecord,
+} from '../services/authService';
 import { STORAGE_KEYS } from '../constants/navigation';
 
 /**
@@ -46,9 +60,16 @@ function loadFromStorage<T>(key: string, fallback: T, validator?: (parsed: unkno
 
 /**
  * Hook centralisé de gestion d'état serveur et de synchronisation temps réel (Firestore + cache local).
- * Regroupe les requêtes, mutations optimistes, états de chargement et messages d'erreur métier.
+ * Les abonnements Firestore démarrent exclusivement après authentification Google vérifiée.
  */
 export function useAppData() {
+  // État d'authentification Google & rôle RBAC
+  const [isAuthReady, setIsAuthReady] = useState<boolean>(false);
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [userRole, setUserRole] = useState<'admin' | 'seller'>('seller');
+  const [userRoles, setUserRoles] = useState<UserRoleRecord[]>([]);
+  const isAdmin = Boolean(authUser && userRole === 'admin');
+
   // États principaux hydratés immédiatement depuis le cache local
   const [products, setProducts] = useState<Product[]>(() =>
     loadFromStorage(
@@ -82,6 +103,9 @@ export function useAppData() {
   const [exchangeTransactions, setExchangeTransactions] = useState<ExchangeTransaction[]>(() =>
     loadFromStorage(STORAGE_KEYS.EXCHANGE_TRANSACTIONS, INITIAL_EXCHANGE_TRANSACTIONS)
   );
+  const [consignmentReturns, setConsignmentReturns] = useState<ConsignmentReturn[]>([]);
+  const [cashCloseouts, setCashCloseouts] = useState<CashCloseout[]>([]);
+  const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrder[]>([]);
 
   // États de chargement, erreur et connectivité Cloud
   const [isInitialLoading, setIsInitialLoading] = useState<boolean>(true);
@@ -97,7 +121,21 @@ export function useAppData() {
     setActionSuccess(message);
   }, []);
 
-  // Persistance automatique dans le cache local hors-ligne
+  // Écoute de la session Google et du rôle RBAC associé
+  useEffect(() => {
+    const unsub = subscribeToAppAuth((state) => {
+      setIsAuthReady(state.authReady);
+      setAuthUser(state.user);
+      setUserRole(state.role);
+      if (!state.user) {
+        setIsCloudConnected(false);
+        setUserRoles([]);
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  // Persistance locale hors-ligne
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEYS.PRODUCTS, JSON.stringify(products));
@@ -162,9 +200,16 @@ export function useAppData() {
     }
   }, [exchangeTransactions]);
 
-  // Abonnements temps réel via la couche services/
+  // Abonnements temps réel Firestore uniquement lorsque l'utilisateur est authentifié via Google
   useEffect(() => {
+    if (!isAuthReady || !authUser) {
+      setIsInitialLoading(false);
+      return;
+    }
+
     let active = true;
+    setIsInitialLoading(true);
+
     const markSynced = (fromServer = true) => {
       if (!active) return;
       setIsInitialLoading(false);
@@ -182,7 +227,7 @@ export function useAppData() {
       const rawMsg = err?.message || '';
       if (rawMsg.includes('permission-denied') || rawMsg.includes('insufficient permissions')) {
         setSyncError(
-          'Accès refusé par Firestore (permissions ou identifiant de base différent sur ce déploiement). Ouvrez le Centre de Synchronisation Cloud.'
+          'Accès refusé par Firestore. Vérifiez que votre compte Google est vérifié et autorisé.'
         );
       } else {
         setSyncError(
@@ -191,12 +236,10 @@ export function useAppData() {
       }
     };
 
-    // Sécurité : ne bloque jamais l'interface plus de 1,5s si le réseau est lent ou hors-ligne
     const loadingFallbackTimer = window.setTimeout(() => {
       if (active) setIsInitialLoading(false);
     }, 1500);
 
-    // Vérifie la connectivité réelle avec le serveur Cloud au démarrage
     cloudService.ping().then((pingRes) => {
       if (!active) return;
       if (pingRes.connected) {
@@ -206,7 +249,7 @@ export function useAppData() {
       } else if (pingRes.errorCode === 'permission-denied') {
         setIsCloudConnected(false);
         setSyncError(
-          'Accès refusé par Firestore (vérifiez la base configurée et les variables VITE_FIREBASE_* sur Netlify).'
+          'Accès refusé par Firestore sur ce déploiement. Vérifiez vos droits et la base configurée.'
         );
       }
     });
@@ -276,6 +319,24 @@ export function useAppData() {
       markSynced(fromServer);
     }, handleSnapshotError);
 
+    const unsubReturns = customersService.subscribeConsignmentReturns((items, fromServer) => {
+      if (!active) return;
+      setConsignmentReturns(items);
+      markSynced(fromServer);
+    }, handleSnapshotError);
+
+    const unsubCloseouts = cashCloseoutsService.subscribe((items, fromServer) => {
+      if (!active) return;
+      setCashCloseouts(items);
+      markSynced(fromServer);
+    }, handleSnapshotError);
+
+    const unsubPOs = purchaseOrdersService.subscribe((items, fromServer) => {
+      if (!active) return;
+      setPurchaseOrders(items);
+      markSynced(fromServer);
+    }, handleSnapshotError);
+
     return () => {
       active = false;
       window.clearTimeout(loadingFallbackTimer);
@@ -287,10 +348,26 @@ export function useAppData() {
       unsubSettings();
       unsubRates();
       unsubTxs();
+      unsubReturns();
+      unsubCloseouts();
+      unsubPOs();
     };
-  }, []);
+  }, [isAuthReady, authUser?.uid]);
 
-  // Exécuteur sécurisé des mutations Cloud avec remontée d'erreur claire
+  // Liste complète des rôles Google (réservée aux administrateurs)
+  useEffect(() => {
+    if (!isAuthReady || !authUser || userRole !== 'admin') {
+      setUserRoles([]);
+      return;
+    }
+    const unsub = subscribeToAllUserRoles(
+      (list) => setUserRoles(list),
+      () => setUserRoles([])
+    );
+    return () => unsub();
+  }, [isAuthReady, authUser?.uid, userRole]);
+
+  // Exécuteur sécurisé des mutations Cloud
   const runMutation = useCallback(async (operation: Promise<unknown>, errorContext: string) => {
     try {
       await operation;
@@ -306,7 +383,6 @@ export function useAppData() {
     }
   }, []);
 
-  // Rafraîchissement manuel des données Cloud
   const retryCloudSync = useCallback(async () => {
     setSyncError(null);
     const result = await cloudService.ping();
@@ -314,7 +390,7 @@ export function useAppData() {
     if (!result.connected) {
       setSyncError(
         result.errorCode === 'permission-denied'
-          ? 'Accès Firestore refusé sur ce déploiement (vérifiez VITE_FIREBASE_DATABASE_ID et les règles Firestore).'
+          ? 'Accès Firestore refusé sur ce déploiement.'
           : 'Impossible de joindre le serveur Cloud. Vérifiez votre connexion Internet.'
       );
     } else {
@@ -394,6 +470,67 @@ export function useAppData() {
     [products, runMutation, notifySuccess]
   );
 
+  // Enregistrer un acompte / paiement partiel ou solde sur une facture
+  const handleRecordSalePayment = useCallback(
+    (saleId: string, amount: number, method: Sale['paymentMethod'], note?: string) => {
+      if (!Number.isFinite(amount) || amount <= 0) return;
+      const operatorName = authUser?.displayName || authUser?.email || 'Caissier';
+
+      setSales((prev) =>
+        prev.map((sale) => {
+          if (sale.id !== saleId || sale.status === 'cancelled') return sale;
+          const summary = getSalePaymentSummary(sale);
+          const applied = Math.min(summary.remainingBalance, Math.round(amount * 100) / 100);
+          const payment: PaymentRecord = {
+            id: `pay-${Date.now()}`,
+            date: new Date().toISOString(),
+            amount: applied > 0 ? applied : Math.round(amount * 100) / 100,
+            method,
+            note: note?.trim() || undefined,
+            operator: operatorName,
+          };
+          const existingPayments = Array.isArray(sale.payments) ? sale.payments : [];
+          // Conserve un éventuel montant payé historique sans tableau payments
+          const seededPayments =
+            existingPayments.length === 0 && summary.paidAmount > 0
+              ? [
+                  {
+                    id: `pay-init-${sale.id}`,
+                    date: sale.date,
+                    amount: summary.paidAmount,
+                    method: sale.paymentMethod,
+                    note: 'Règlement initial',
+                    operator: sale.sellerName,
+                  },
+                ]
+              : existingPayments;
+
+          const nextPayments = [...seededPayments, payment];
+          const nextPaid = Math.min(
+            sale.totalTTC,
+            Math.round(nextPayments.reduce((s, p) => s + p.amount, 0) * 100) / 100
+          );
+          const isNowPaid = nextPaid >= sale.totalTTC - 0.01;
+          const updatedSale: Sale = {
+            ...sale,
+            payments: nextPayments,
+            paidAmount: nextPaid,
+            paymentMethod: method,
+            status: isNowPaid ? 'completed' : 'pending',
+          };
+          runMutation(salesService.saveSale(updatedSale), 'Erreur enregistrement paiement partiel');
+          notifySuccess(
+            isNowPaid
+              ? `Facture ${sale.invoiceNumber} intégralement soldée.`
+              : `Acompte de ${Math.round(payment.amount).toLocaleString('fr-FR')} HTG enregistré sur ${sale.invoiceNumber}.`
+          );
+          return updatedSale;
+        })
+      );
+    },
+    [authUser, runMutation, notifySuccess]
+  );
+
   // Réapprovisionnement d'un produit
   const handleRestock = useCallback(
     (productId: string, quantity: number, reason = 'Réapprovisionnement Brasserie/Fournisseur') => {
@@ -418,7 +555,7 @@ export function useAppData() {
       );
 
       const mov: StockMovement = {
-        id: `mov-${Date.now()}`,
+        id: `mov-${Date.now()}-${productId}`,
         productId,
         productName: targetProdName,
         type: 'in',
@@ -427,13 +564,13 @@ export function useAppData() {
         newStock: nextStock,
         reason,
         date: new Date().toISOString(),
-        operator: 'Gestionnaire Entrepôt Boissons',
+        operator: authUser?.displayName || 'Gestionnaire Entrepôt',
       };
       setMovements((prev) => [mov, ...prev]);
       runMutation(salesService.saveMovement(mov), 'Erreur journal mouvement stock');
       notifySuccess(`+${quantity} unités ajoutées au stock.`);
     },
-    [runMutation, notifySuccess]
+    [authUser, runMutation, notifySuccess]
   );
 
   // Ajout d'un produit
@@ -459,14 +596,14 @@ export function useAppData() {
           newStock: newProd.stock,
           reason: 'Réception initiale brasserie/embouteilleur',
           date: new Date().toISOString(),
-          operator: 'Direction des Approvisionnements',
+          operator: authUser?.displayName || 'Direction des Approvisionnements',
         };
         setMovements((prev) => [mov, ...prev]);
         runMutation(salesService.saveMovement(mov), 'Erreur mouvement stock initial');
       }
       notifySuccess(`Produit "${newProd.name}" ajouté à l'inventaire.`);
     },
-    [runMutation, notifySuccess]
+    [authUser, runMutation, notifySuccess]
   );
 
   // Mise à jour d'un produit
@@ -485,7 +622,7 @@ export function useAppData() {
           newStock: updated.stock,
           reason: 'Ajustement manuel inventaire',
           date: new Date().toISOString(),
-          operator: 'Responsable Stock',
+          operator: authUser?.displayName || 'Responsable Stock',
         };
         setMovements((prevMovs) => [mov, ...prevMovs]);
         runMutation(salesService.saveMovement(mov), 'Erreur mouvement ajustement stock');
@@ -494,10 +631,9 @@ export function useAppData() {
       runMutation(productsService.save(updated), 'Erreur mise à jour produit');
       notifySuccess(`Produit "${updated.name}" mis à jour.`);
     },
-    [products, runMutation, notifySuccess]
+    [products, authUser, runMutation, notifySuccess]
   );
 
-  // Suppression d'un produit
   const handleDeleteProduct = useCallback(
     (productId: string) => {
       setProducts((prev) => prev.filter((p) => p.id !== productId));
@@ -524,7 +660,6 @@ export function useAppData() {
     [runMutation, notifySuccess]
   );
 
-  // Mise à jour d'un client
   const handleUpdateCustomer = useCallback(
     (updated: Customer) => {
       setCustomers((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
@@ -533,14 +668,139 @@ export function useAppData() {
     [runMutation]
   );
 
-  // Ajout d'un membre de l'équipe
+  // Enregistrement d'un retour de consigne (fûts / casiers)
+  const handleRecordConsignmentReturn = useCallback(
+    (payload: Omit<ConsignmentReturn, 'id' | 'date' | 'operator'>) => {
+      const record: ConsignmentReturn = {
+        ...payload,
+        id: `ret-${Date.now()}`,
+        date: new Date().toISOString(),
+        operator: authUser?.displayName || authUser?.email || 'Gestionnaire Consignes',
+      };
+      setConsignmentReturns((prev) => [record, ...prev]);
+      runMutation(customersService.saveConsignmentReturn(record), 'Erreur enregistrement retour consigne');
+
+      setCustomers((prev) =>
+        prev.map((c) => {
+          if (c.id !== payload.customerId) return c;
+          const updated: Customer = {
+            ...c,
+            activeKegsConsigned: Math.max(0, (c.activeKegsConsigned || 0) - payload.kegsReturned),
+            activeCratesConsigned: Math.max(0, (c.activeCratesConsigned || 0) - payload.cratesReturned),
+          };
+          runMutation(customersService.save(updated), 'Erreur mise à jour consignes client');
+          return updated;
+        })
+      );
+
+      notifySuccess(
+        `Retour consigne enregistré pour ${payload.customerCompany} (caution : ${Math.round(payload.refundAmount).toLocaleString('fr-FR')} HTG).`
+      );
+    },
+    [authUser, runMutation, notifySuccess]
+  );
+
+  // Clôture journalière de caisse (ventes + change)
+  const handleSaveCashCloseout = useCallback(
+    (closeout: Omit<CashCloseout, 'id' | 'closedAt' | 'operator' | 'status'>) => {
+      const record: CashCloseout = {
+        ...closeout,
+        id: `close-${closeout.date}-${Date.now()}`,
+        closedAt: new Date().toISOString(),
+        operator: authUser?.displayName || authUser?.email || 'Responsable Caisse',
+        status: 'closed',
+      };
+      setCashCloseouts((prev) => [record, ...prev]);
+      runMutation(cashCloseoutsService.save(record), 'Erreur sauvegarde clôture de caisse');
+      notifySuccess(`Clôture de caisse du ${closeout.date} enregistrée.`);
+      return record;
+    },
+    [authUser, runMutation, notifySuccess]
+  );
+
+  // Bons de commande fournisseurs
+  const handleSavePurchaseOrder = useCallback(
+    (order: Omit<PurchaseOrder, 'id' | 'createdBy'> & { id?: string }) => {
+      const saved: PurchaseOrder = {
+        ...order,
+        id: order.id || `po-${Date.now()}`,
+        createdBy: authUser?.displayName || authUser?.email || 'Approvisionnement',
+      };
+      setPurchaseOrders((prev) => {
+        const exists = prev.some((p) => p.id === saved.id);
+        return exists ? prev.map((p) => (p.id === saved.id ? saved : p)) : [saved, ...prev];
+      });
+      runMutation(purchaseOrdersService.save(saved), 'Erreur sauvegarde bon de commande');
+      notifySuccess(`Bon de commande ${saved.orderNumber} enregistré.`);
+    },
+    [authUser, runMutation, notifySuccess]
+  );
+
+  const handleUpdatePurchaseOrderStatus = useCallback(
+    (poId: string, status: PurchaseOrder['status']) => {
+      setPurchaseOrders((prev) =>
+        prev.map((po) => {
+          if (po.id !== poId) return po;
+          const updated: PurchaseOrder = {
+            ...po,
+            status,
+            ...(status === 'received' ? { receivedAt: new Date().toISOString() } : {}),
+          };
+          runMutation(purchaseOrdersService.save(updated), 'Erreur mise à jour statut bon de commande');
+          return updated;
+        })
+      );
+      notifySuccess(`Statut du bon de commande mis à jour.`);
+    },
+    [runMutation, notifySuccess]
+  );
+
+  const handleReceivePurchaseOrder = useCallback(
+    (poId: string) => {
+      const po = purchaseOrders.find((p) => p.id === poId);
+      if (!po || po.status === 'received') return;
+
+      po.items.forEach((item) => {
+        if (item.quantity > 0) {
+          handleRestock(item.productId, item.quantity, `Réception BC ${po.orderNumber} (${po.supplierName})`);
+        }
+      });
+
+      const updated: PurchaseOrder = {
+        ...po,
+        status: 'received',
+        receivedAt: new Date().toISOString(),
+      };
+      setPurchaseOrders((prev) => prev.map((p) => (p.id === poId ? updated : p)));
+      runMutation(purchaseOrdersService.save(updated), 'Erreur réception bon de commande');
+      notifySuccess(`Bon de commande ${po.orderNumber} réceptionné et stock mis à jour.`);
+    },
+    [purchaseOrders, handleRestock, runMutation, notifySuccess]
+  );
+
+  // Mise à jour rôle RBAC d'un compte Google (admin uniquement)
+  const handleUpdateUserRole = useCallback(
+    async (uid: string, role: 'admin' | 'seller', sellerId?: string) => {
+      try {
+        await updateUserRoleRecord(uid, role, sellerId);
+        notifySuccess(`Rôle mis à jour (${role === 'admin' ? 'Administrateur' : 'Vendeur'}).`);
+      } catch (err) {
+        console.error('Erreur mise à jour rôle:', err);
+        setSyncError("Impossible de modifier le rôle utilisateur (droits administrateur requis).");
+      }
+    },
+    [notifySuccess]
+  );
+
+  // Équipe / Commerciaux
   const handleAddSeller = useCallback(
     (newSeller: Omit<Seller, 'id'>) => {
       const id = `sel-${Date.now()}`;
+      const { password: _ignored, ...safeSeller } = newSeller;
       const seller: Seller = {
-        ...newSeller,
+        ...safeSeller,
         id,
-        status: newSeller.status || 'Actif',
+        status: safeSeller.status || 'Actif',
         lastLogin: new Date().toISOString(),
       };
       setSellers((prev) => [...prev, seller]);
@@ -550,17 +810,16 @@ export function useAppData() {
     [runMutation, notifySuccess]
   );
 
-  // Mise à jour d'un membre de l'équipe
   const handleUpdateSeller = useCallback(
     (updatedSeller: Seller) => {
-      setSellers((prev) => prev.map((s) => (s.id === updatedSeller.id ? updatedSeller : s)));
-      runMutation(sellersService.save(updatedSeller), 'Erreur mise à jour utilisateur');
+      const { password: _ignored, ...safeSeller } = updatedSeller;
+      setSellers((prev) => prev.map((s) => (s.id === updatedSeller.id ? safeSeller : s)));
+      runMutation(sellersService.save(safeSeller), 'Erreur mise à jour utilisateur');
       notifySuccess(`Profil de "${updatedSeller.name}" mis à jour.`);
     },
     [runMutation, notifySuccess]
   );
 
-  // Suppression d'un membre de l'équipe
   const handleDeleteSeller = useCallback(
     (sellerId: string) => {
       setSellers((prev) => prev.filter((s) => s.id !== sellerId));
@@ -570,7 +829,7 @@ export function useAppData() {
     [runMutation, notifySuccess]
   );
 
-  // Mise à jour des taux de change
+  // Taux & Change
   const handleUpdateExchangeRates = useCallback(
     (newRates: ExchangeRateConfig) => {
       setExchangeRates(newRates);
@@ -580,7 +839,6 @@ export function useAppData() {
     [runMutation, notifySuccess]
   );
 
-  // Ajout d'une opération de change (génère le numéro de facture client et retourne l'écriture)
   const handleAddExchangeTransaction = useCallback(
     (newTx: Omit<ExchangeTransaction, 'id'>): ExchangeTransaction => {
       const now = Date.now();
@@ -597,7 +855,6 @@ export function useAppData() {
     [runMutation, notifySuccess]
   );
 
-  // Suppression d'une opération de change
   const handleDeleteExchangeTransaction = useCallback(
     (id: string) => {
       setExchangeTransactions((prev) => prev.filter((tx) => tx.id !== id));
@@ -607,7 +864,7 @@ export function useAppData() {
     [runMutation, notifySuccess]
   );
 
-  // Enregistrement des paramètres globaux
+  // Paramètres
   const handleSaveSettings = useCallback(
     async (newSettings: AppSettings) => {
       const stampedSettings: AppSettings = {
@@ -639,6 +896,7 @@ export function useAppData() {
           const updated: Sale = {
             ...s,
             status: newStatus,
+            ...(newStatus === 'completed' ? { paidAmount: s.totalTTC } : {}),
             ...(paymentMethod ? { paymentMethod } : {}),
           };
           runMutation(salesService.saveSale(updated), 'Erreur mise à jour statut facture');
@@ -656,7 +914,38 @@ export function useAppData() {
     [runMutation, notifySuccess]
   );
 
-  // Réinitialisation complète aux données par défaut
+  // Restauration complète depuis une sauvegarde Google Drive
+  const handleImportBackupData = useCallback(
+    async (backupData: {
+      products: Product[];
+      sellers: Seller[];
+      customers: Customer[];
+      sales: Sale[];
+      movements: StockMovement[];
+      settings: AppSettings;
+      exchangeRates: ExchangeRateConfig;
+      exchangeTransactions: ExchangeTransaction[];
+    }) => {
+      setProducts(backupData.products);
+      setSellers(backupData.sellers);
+      setCustomers(backupData.customers);
+      setSales(backupData.sales);
+      setMovements(backupData.movements);
+      setSettings({ ...backupData.settings, updatedAt: new Date().toISOString() });
+      setExchangeRates(backupData.exchangeRates);
+      setExchangeTransactions(backupData.exchangeTransactions);
+      await runMutation(
+        cloudService.forceFullSync({
+          ...backupData,
+          settings: { ...backupData.settings, updatedAt: new Date().toISOString() },
+        }),
+        'Erreur restauration sauvegarde vers le Cloud'
+      );
+      notifySuccess('Sauvegarde restaurée et synchronisée avec succès.');
+    },
+    [runMutation, notifySuccess]
+  );
+
   const handleResetAllData = useCallback(() => {
     Object.values(STORAGE_KEYS).forEach((key) => {
       if (key !== STORAGE_KEYS.CURRENT_USER) {
@@ -676,6 +965,12 @@ export function useAppData() {
   }, [runMutation, notifySuccess]);
 
   return {
+    // Authentification & RBAC
+    isAuthReady,
+    authUser,
+    userRole,
+    isAdmin,
+    userRoles,
     // Données métier
     products,
     sellers,
@@ -685,6 +980,9 @@ export function useAppData() {
     settings,
     exchangeRates,
     exchangeTransactions,
+    consignmentReturns,
+    cashCloseouts,
+    purchaseOrders,
     setSellers,
     // États de synchronisation & chargement
     isInitialLoading,
@@ -697,12 +995,19 @@ export function useAppData() {
     retryCloudSync,
     // Mutations
     handleCompleteSale,
+    handleRecordSalePayment,
     handleRestock,
     handleAddProduct,
     handleUpdateProduct,
     handleDeleteProduct,
     handleAddCustomer,
     handleUpdateCustomer,
+    handleRecordConsignmentReturn,
+    handleSaveCashCloseout,
+    handleSavePurchaseOrder,
+    handleUpdatePurchaseOrderStatus,
+    handleReceivePurchaseOrder,
+    handleUpdateUserRole,
     handleAddSeller,
     handleUpdateSeller,
     handleDeleteSeller,
@@ -711,6 +1016,7 @@ export function useAppData() {
     handleDeleteExchangeTransaction,
     handleSaveSettings,
     handleUpdateSaleStatus,
+    handleImportBackupData,
     handleResetAllData,
   };
 }

@@ -519,13 +519,13 @@ function generatePrintableExchangeHTML(
   <title>Facture Change ${receiptNumber}</title>
   <style>
     @page { size: A4; margin: 15mm; }
-    body { font-family: Arial, Helvetica, sans-serif; color: #0f172a; margin: 0; padding: 20px; font-size: 12px; }
+    body { font-family: "Times New Roman", Times, Georgia, serif; color: #0f172a; margin: 0; padding: 20px; font-size: 12pt; }
     .header { display: flex; justify-content: space-between; border-bottom: 2px solid #0f172a; padding-bottom: 14px; margin-bottom: 18px; }
     .box { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px; margin-bottom: 18px; }
     table { width: 100%; border-collapse: collapse; margin-top: 10px; }
-    th { background: #0f172a; color: #ffffff; text-align: left; padding: 8px 10px; font-size: 11px; }
+    th { background: #0f172a; color: #ffffff; text-align: left; padding: 8px 10px; font-size: 11pt; }
     td { border-bottom: 1px solid #e2e8f0; padding: 10px; }
-    .right { text-align: right; font-family: monospace; font-weight: 700; }
+    .right { text-align: right; font-family: "Times New Roman", Times, Georgia, serif; font-variant-numeric: tabular-nums; font-weight: 700; }
   </style>
 </head>
 <body>
@@ -676,7 +676,8 @@ export async function executeExchangeReceiptPrintOrDownload(
  */
 export function buildExchangeReceiptSummaryText(
   tx: ExchangeTransaction,
-  settings?: AppSettings
+  settings?: AppSettings,
+  shareUrl?: string
 ): string {
   const companyName = settings?.companyName || 'DistriBoissons & Vins SAS';
   const receiptNumber = getExchangeReceiptNumber(tx);
@@ -699,16 +700,21 @@ export function buildExchangeReceiptSummaryText(
   }
 
   lines.push(`Caissier : ${tx.operator}`);
+  if (shareUrl) {
+    lines.push(`Reçu en ligne : ${shareUrl}`);
+  }
   lines.push(`Merci de votre confiance !`);
   return lines.join('\n');
 }
 
 export function buildExchangeWhatsAppUrl(
   tx: ExchangeTransaction,
-  settings?: AppSettings
+  settings?: AppSettings,
+  shareUrl?: string
 ): string {
-  const text = buildExchangeReceiptSummaryText(tx, settings);
+  const text = buildExchangeReceiptSummaryText(tx, settings, shareUrl);
   const digits = (tx.clientPhone || '').replace(/[^\d]/g, '');
-  const base = digits.length >= 8 ? `https://wa.me/${digits}` : 'https://wa.me/';
+  const normalized = digits.length === 8 ? `509${digits}` : digits;
+  const base = normalized.length >= 8 ? `https://wa.me/${normalized}` : 'https://wa.me/';
   return `${base}?text=${encodeURIComponent(text)}`;
 }
